@@ -270,7 +270,7 @@ end
 
 local PROFILE_KEYS = {
     GlobalProxy = true, DomainStrategy = true, RouteOrder = true, FakeDNS = true,
-    Name = true, LastUpdated = true, useChunkFiles = true,
+    Name = true, LastUpdated = true, UseChunkFiles = true, useChunkFiles = true,
     Geoipurl = true, Geositeurl = true, DnsHosts = true,
     RemoteDNSType = true, RemoteDNSDomain = true, RemoteDNSIP = true, RemoteDns = true,
     DomesticDNSType = true, DomesticDNSDomain = true, DomesticDNSIP = true, DomesticDns = true,

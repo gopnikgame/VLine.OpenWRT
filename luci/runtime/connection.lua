@@ -220,10 +220,15 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         local routing_status = json.object({ state = locked and "unverified" or "inactive" })
         local asset_dir = config.routing and routing.asset_path(config.routing)
-        if config.routing then routing_status.counts, routing_status.rules = routing.summary(config.routing) end
         if connection_ready(dir, operation, previous, asset_dir)
             and service.routing_matches(config.routing and config.routing.rules, operation.healthPort) then
-            routing_status.state = config.routing and "applied" or "default"
+            if config.routing then
+                routing_status.state = "applied"
+                routing_status.counts, routing_status.rules = routing.summary(config.routing)
+                routing_status.domainStrategy = config.routing.rules.domainStrategy
+            else
+                routing_status.state = "default"
+            end
         end
         return {
             editable = not locked, capture = config.capture, networks = networks, hwid = device.get(),

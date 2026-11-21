@@ -87,6 +87,15 @@ test('Happ preview keeps source, group order and match kinds separate', (t) => {
     assert.doesNotMatch(result.stdout, /example\.invalid|ignored\.test|Стенд/);
 });
 
+test('Happ chunk-file metadata keeps the compiled rules identical', (t) => {
+    const { run } = fixture(t);
+    const expected = accepted(run());
+    for (const flag of ['UseChunkFiles', 'useChunkFiles']) {
+        const headers = 'routing: ' + happ({ ...profile, [flag]: 'true' });
+        assert.deepEqual(accepted(run({ headers })), expected);
+    }
+});
+
 test('AsIs alone adds a scoped VPN fallback', (t) => {
     const { run } = fixture(t);
     const result = run({ headers: 'Routing: ' + happ({ ...profile, DomainStrategy: 'AsIs' }) });

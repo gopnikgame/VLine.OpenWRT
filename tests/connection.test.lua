@@ -255,7 +255,8 @@ assert(files[policy] == prior_scope and not running and not captured)
 fail_routing_check = false
 local saved_profile = assert(handle("save_routing", { source = "happ" }))
 assert(saved_profile.routing.source == "happ" and saved_profile.routingStatus.state == "inactive")
-assert(json.equal(saved_profile.routingStatus.counts, json.object({ direct = 1, proxy = 0, block = 0 })))
+assert(not saved_profile.routingStatus.counts and not saved_profile.routingStatus.rules
+    and not saved_profile.routingStatus.domainStrategy)
 assert(get(policy).capture.interface == "br-lan" and get(policy).subscriptionHosts[1] == fixture_host)
 assert(handle("status", {}).canConnect)
 probe_code = 503
@@ -270,18 +271,21 @@ assert(staged_routes == route_config)
 assert(handle("status", {}).state == "connected")
 local live_profile = assert(handle("settings", {}))
 assert(not live_profile.editable and live_profile.routingStatus.state == "applied")
-assert(json.equal(live_profile.routingStatus.counts, saved_profile.routingStatus.counts))
-assert(json.equal(live_profile.routingStatus.rules, saved_profile.routingStatus.rules))
+assert(live_profile.routingStatus.domainStrategy == route_config.domainStrategy)
+assert(json.equal(live_profile.routingStatus.counts, json.object({ direct = 1, proxy = 0, block = 0 })))
 assert(json.equal(live_profile.routingStatus.rules, json.array({
     json.object({ tag = "direct", kind = "domain", values = json.array({ "full:local.test" }) }),
 })))
 local public_settings = json.encode(json.object(live_profile))
 assert(not public_settings:find(fixture_url, 1, true) and not public_settings:find(fixture_link, 1, true))
 applied_routes = nil
-assert(handle("settings", {}).routingStatus.state == "unverified")
+local unverified = assert(handle("settings", {})).routingStatus
+assert(unverified.state == "unverified" and not unverified.counts and not unverified.rules
+    and not unverified.domainStrategy)
 applied_routes = route_config
 captured = false
-assert(handle("settings", {}).routingStatus.state == "unverified")
+local lost_capture = assert(handle("settings", {})).routingStatus
+assert(lost_capture.state == "unverified" and not lost_capture.rules)
 captured = true
 rejected("save_routing", { source = "none" }, "settings_busy")
 assert(get(settings).url == fixture_url and get(settings).link == fixture_link)
@@ -293,7 +297,8 @@ assert(handle("disconnect", {}).state == "disconnected")
 assert(not running and not captured and not guarded and not get(marker))
 assert(get(settings).resume == false)
 assert(handle("status", {}).subscription.url == fixture_url)
-assert(handle("settings", {}).routingStatus.state == "inactive")
+local idle_routing = assert(handle("settings", {})).routingStatus
+assert(idle_routing.state == "inactive" and not idle_routing.rules)
 assert(handle("save_routing", { source = "none" }).routing == nil)
 assert(get(policy).capture.interface == "br-lan" and not get(policy).routing)
 local previous = files[settings]

@@ -24,10 +24,13 @@ body{margin:0;padding:clamp(8px,3vw,28px)}
 <main id="view"></main>
 <script>
 'use strict';
-const settingsFixture = {"GlobalProxy": "true", "DomainStrategy": "IPIfNonMatch", "RouteOrder": "block-proxy-direct", "DirectSites": ["domain:demo.test"], "DirectIp": ["192.0.2.8/32"], "ProxySites": ["full:video.demo.test"], "ProxyIp": [], "BlockSites": ["full:ads.demo.test"], "BlockIp": []};
-const settingsCandidate = "{\n  \"routing\": {\n    \"domainStrategy\": \"IPIfNonMatch\",\n    \"rules\": [\n      {\n        \"domain\": [\n          \"full:ads.demo.test\"\n        ],\n        \"inboundTag\": [\n          \"lab-tproxy\"\n        ],\n        \"outboundTag\": \"block\",\n        \"ruleTag\": \"vpn-routing-block-domain\",\n        \"type\": \"field\"\n      },\n      {\n        \"domain\": [\n          \"full:video.demo.test\"\n        ],\n        \"inboundTag\": [\n          \"lab-tproxy\"\n        ],\n        \"outboundTag\": \"proxy\",\n        \"ruleTag\": \"vpn-routing-proxy-domain\",\n        \"type\": \"field\"\n      },\n      {\n        \"domain\": [\n          \"domain:demo.test\"\n        ],\n        \"inboundTag\": [\n          \"lab-tproxy\"\n        ],\n        \"outboundTag\": \"direct\",\n        \"ruleTag\": \"vpn-routing-direct-domain\",\n        \"type\": \"field\"\n      },\n      {\n        \"inboundTag\": [\n          \"lab-tproxy\"\n        ],\n        \"ip\": [\n          \"192.0.2.8/32\"\n        ],\n        \"outboundTag\": \"direct\",\n        \"ruleTag\": \"vpn-routing-direct-ip\",\n        \"type\": \"field\"\n      }\n    ]\n  }\n}\n";
 const demoUrl = 'https://subscription.example.invalid/vpn-routing-demo';
-const profileUrl = 'https://profiles.example.invalid/routing.json';
+const demoRules = [
+  {tag:'block',kind:'domain',values:['full:ads.demo.test', 'geosite:category-ads']},
+  {tag:'proxy',kind:'domain',values:['full:video.demo.test']},
+  {tag:'direct',kind:'domain',values:['domain:demo.test']},
+  {tag:'direct',kind:'ip',values:['192.0.2.8/32', 'geoip:private']},
+];
 const demoServers = [
   {id:'lab-a',name:'Тестовый сервер A'},
   {id:'lab-b',name:'Тестовый сервер B'},
@@ -54,12 +57,12 @@ function connection() {
     : {state:'disconnected',hasSubscription,canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
 }
 function settings() {
-  const rules = JSON.parse(settingsCandidate).routing.rules.map(rule => ({
-    tag:rule.outboundTag,kind:rule.domain ? 'domain' : 'ip',values:rule.domain || rule.ip,
-  }));
-  const counts = {proxy:0,direct:0,block:0};
-  for (const rule of rules) counts[rule.tag] += rule.values.length;
-  const routingStatus = {state:connected ? routing ? 'applied' : 'default' : 'inactive',...(routing ? {rules,counts} : {})};
+  const routingStatus = {state:connected ? routing ? 'applied' : 'default' : 'inactive'};
+  if (routingStatus.state === 'applied') {
+    const counts = {proxy:0,direct:0,block:0};
+    for (const rule of demoRules) counts[rule.tag] += rule.values.length;
+    Object.assign(routingStatus, {rules:demoRules,counts,domainStrategy:'IPIfNonMatch'});
+  }
   return jsonResponse({ok:true,editable:!connected,networks,capture,routing,routingStatus,hwid:'00000000000000000000000000000001'});
 }
 globalThis.fetch = async (url, options) => {
@@ -74,30 +77,23 @@ globalThis.fetch = async (url, options) => {
   }
   if (action === 'settings')
     return settings();
-  if (action === 'save_capture' || action === 'save_routing') {
+  if (action === 'save_capture') {
     if (connected)
-      return jsonResponse({ok:false,error:'settings_busy'},409);
-    if (action === 'save_capture') {
-      const device = input.get('interface');
-      const prefix = device === 'br-lan' ? '192.168.1.' : device === 'br-guest' ? '192.168.8.' : '';
-      const mode = input.get('mode') || 'selected';
-      if (prefix && mode === 'all' && !input.has('sources')) {
-        capture = {mode,interface:device};
-        return settings();
-      }
-      const sources = (input.get('sources') || '').trim().split(/\s+/);
-      if (!prefix || mode !== 'selected' || sources.length > 32 || !sources.every(address => address.startsWith(prefix) &&
-          /^[0-9]{1,3}$/.test(address.slice(prefix.length)) && Number(address.slice(prefix.length)) > 1 &&
-          Number(address.slice(prefix.length)) < 255))
-        return jsonResponse({ok:false,error:'capture_policy'},422);
-      capture = {mode,interface:device,sources};
+    return jsonResponse({ok:false,error:'settings_busy'},409);
+    const device = input.get('interface');
+    const prefix = device === 'br-lan' ? '192.168.1.' : device === 'br-guest' ? '192.168.8.' : '';
+    const mode = input.get('mode') || 'selected';
+    if (prefix && mode === 'all' && !input.has('sources')) {
+      capture = {mode,interface:device};
       return settings();
     }
-    if (input.get('source') === 'none') {
-      routing = null;
-      if (demoList) { delete demoList.routingSource; demoList.hasManualRouting = false; }
-      return settings();
-    }
+    const sources = (input.get('sources') || '').trim().split(/\s+/);
+    if (!prefix || mode !== 'selected' || sources.length > 32 || !sources.every(address => address.startsWith(prefix) &&
+        /^[0-9]{1,3}$/.test(address.slice(prefix.length)) && Number(address.slice(prefix.length)) > 1 &&
+        Number(address.slice(prefix.length)) < 255))
+      return jsonResponse({ok:false,error:'capture_policy'},422);
+    capture = {mode,interface:device,sources};
+    return settings();
   }
   if (action === 'subscription') {
     if (input.get('url') !== demoUrl)
@@ -134,35 +130,12 @@ globalThis.fetch = async (url, options) => {
     if (!source && !demoList.hasManualRouting)
       return jsonResponse({ok:false,error:'routing_choice_required'},409);
     if (source) {
-      routing = source === 'none' ? null : {source,fromSubscription:true};
+      routing = source === 'none' ? null : {source,fromSubscription:true,managedGeo:true};
       demoList.routingSource = source;
       demoList.hasManualRouting = false;
     }
     connected = server;
     return jsonResponse({ok:true,...connection()});
-  }
-  if (action === 'preview' || action === 'save_routing') {
-    try {
-      const source = input.get('source'), headers = input.get('headers'), policy = JSON.parse(input.get('policy'));
-      const profile = source === 'happ'
-        ? JSON.parse(atob(headers.replace(/^routing: happ:\/\/routing\/onadd\//, '')))
-        : JSON.parse(input.get('profile'));
-      const validPolicy = ['happ','incy'].includes(source) && /^[a-zA-Z0-9_.-]{1,64}$/.test(policy.inboundTag) &&
-        policy.routeOrder === 'block-proxy-direct' &&
-        Object.keys(policy).length === (source === 'happ' ? 2 : 3) &&
-        (source !== 'incy' || (policy.incySource?.url === profileUrl && headers === 'autorouting: incy://autorouting/onadd/' + profileUrl));
-      if (validPolicy && JSON.stringify(profile) === JSON.stringify(settingsFixture)) {
-        if (action === 'save_routing') {
-          routing = {source};
-          if (demoList) { delete demoList.routingSource; demoList.hasManualRouting = true; }
-          return settings();
-        }
-        return jsonResponse({ok:true,candidate:settingsCandidate.replaceAll('"lab-tproxy"',JSON.stringify(policy.inboundTag))});
-      }
-    } catch { }
-    if (action === 'save_routing')
-      return jsonResponse({ok:false,error:'routing_invalid'},422);
-    return jsonResponse({ok:false,error:'rejected',detail:'Demo only. Use the built-in profile example.'});
   }
   return jsonResponse({ok:false,error:'invalid_request'},404);
 };

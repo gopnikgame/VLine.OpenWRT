@@ -2,14 +2,19 @@
 'require view';
 
 const PREFIX = 'vpn-routing-';
-const LIMITS = { headers: 96 * 1024, profile: 64 * 1024, policy: 16 * 1024, body: 96 * 1024 };
 const SOURCE_LIMIT = 32;
-const ORDER = 'block-proxy-direct';
 const GROUPS = [
-	{ tag: 'block', badge: 'BLOCK', title: 'Блокировка' },
-	{ tag: 'proxy', badge: 'VPN', title: 'Через VPN' },
-	{ tag: 'direct', badge: 'DIRECT', title: 'Напрямую' },
+	{ tag: 'block', title: 'Блокировка' },
+	{ tag: 'proxy', title: 'Через VPN' },
+	{ tag: 'direct', title: 'Напрямую' },
 ];
+const RULE_KINDS = {
+	domain: 'Домен и поддомены',
+	full: 'Точное имя домена',
+	regexp: 'Регулярное выражение',
+	geosite: 'Группа доменов',
+	geoip: 'Группа IP-адресов',
+};
 const EDITOR = { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' };
 const DNS_PROFILES = [
 	{ id: 'dnscrypt', label: 'DNSCrypt' },
@@ -56,102 +61,6 @@ function field(name, label, options) {
 			...(description ? [description] : []),
 		]),
 	};
-}
-
-function lines(value) {
-	return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-}
-
-function problem(message, input) {
-	throw Object.assign(new Error(message), { input });
-}
-
-function parseCandidate(candidate, inboundTag) {
-	if (typeof candidate !== 'string' || candidate.length > 256 * 1024)
-		throw new Error('invalid candidate');
-	const parsed = JSON.parse(candidate);
-	const routing = parsed && parsed.routing;
-	if (!routing || Object.keys(parsed).length !== 1 || Object.keys(routing).length !== 2 ||
-	    !['AsIs', 'IPIfNonMatch'].includes(routing.domainStrategy) ||
-	    !Array.isArray(routing.rules) || routing.rules.length < 1 || routing.rules.length > 7)
-		throw new Error('invalid routing');
-
-	const grouped = GROUPS.map(group => Object.assign({ domain: [], ip: [] }, group));
-	let fallback = false;
-	let position = -1;
-	for (const [index, rule] of routing.rules.entries()) {
-		if (!rule || rule.type !== 'field' || !Array.isArray(rule.inboundTag) ||
-		    rule.inboundTag.length !== 1 || rule.inboundTag[0] !== inboundTag)
-			throw new Error('invalid inbound');
-
-		if (rule.ruleTag === 'vpn-routing-fallback') {
-			if (index !== routing.rules.length - 1 || rule.outboundTag !== 'proxy' || Object.keys(rule).length !== 4)
-				throw new Error('invalid fallback');
-			fallback = true;
-			continue;
-		}
-
-		const groupIndex = grouped.findIndex(group => group.tag === rule.outboundTag);
-		const kind = Array.isArray(rule.domain) ? 'domain' : 'ip';
-		const values = rule[kind];
-		const next = groupIndex * 2 + (kind === 'ip' ? 1 : 0);
-		if (groupIndex < 0 || next <= position || Object.keys(rule).length !== 5 ||
-		    rule.ruleTag !== 'vpn-routing-' + rule.outboundTag + '-' + kind ||
-		    !Array.isArray(values) || values.length === 0 || values.some(value => typeof value !== 'string'))
-			throw new Error('invalid rule');
-		grouped[groupIndex][kind] = values;
-		position = next;
-	}
-	if (fallback !== (routing.domainStrategy === 'AsIs') || position < 0)
-		throw new Error('invalid routing strategy');
-
-	return { strategy: routing.domainStrategy, grouped };
-}
-
-function resultDetails(candidate) {
-	const groups = candidate.grouped.map(group => {
-		const entries = group.domain.concat(group.ip);
-		const details = entries.length ? E('details', { class: 'vpn-routing-rule-details' }, [
-			text('summary', '', 'Показать правила'),
-			E('ul', {}, entries.map(entry => E('li', {}, [text('code', '', entry)]))),
-		]) : null;
-		return E('section', { class: 'vpn-routing-route-group', 'data-route': group.tag }, [
-			E('h3', { class: 'vpn-routing-route-title' }, [
-				text('span', 'vpn-routing-route-badge', group.badge),
-				text('span', '', group.title),
-			]),
-			text('p', 'vpn-routing-hint', 'Домены · ' + group.domain.length + ' / IP · ' + group.ip.length),
-			...(details ? [details] : []),
-		]);
-	});
-	const strategy = candidate.strategy === 'IPIfNonMatch'
-		? 'Если совпадения нет, Xray может повторить проверку по IP.'
-		: 'Xray использует известный IP без дополнительного запроса DNS для правил.';
-	const fallback = candidate.strategy === 'IPIfNonMatch'
-		? 'VPN через первый выход Xray. Перед использованием проверьте, что это proxy.'
-		: 'VPN через явное последнее правило для выхода proxy.';
-	return [
-		E('div', { class: 'vpn-routing-result-rules' }, groups),
-		E('dl', { class: 'vpn-routing-summary' }, [
-			E('div', {}, [text('dt', '', 'Проверка IP'), text('dd', '', strategy)]),
-			E('div', {}, [text('dt', '', 'Если правила не подошли'), text('dd', '', fallback)]),
-		]),
-	];
-}
-
-function diagnostic(detail) {
-	if (typeof detail !== 'string' || detail.includes('://'))
-		return '';
-	return detail.slice(0, 320).replace(/[^\x20-\x7e]/g, ' ').trim();
-}
-
-function exportCandidate(candidate) {
-	const url = URL.createObjectURL(new Blob([candidate], { type: 'application/json' }));
-	const anchor = E('a', { href: url, download: 'vpn-routing-draft.json', hidden: '' });
-	document.body.appendChild(anchor);
-	anchor.click();
-	anchor.remove();
-	window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function post(action, body, signal) {
@@ -888,39 +797,48 @@ function labelText(value) {
 		? value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 96) : '';
 }
 
-function validRoutingRules(rules) {
-	if (!Array.isArray(rules) || rules.length === 0 || rules.length > GROUPS.length * 2)
-		return false;
+function readRoutingStatus(profile, status) {
+	if (!['applied', 'default', 'inactive', 'unverified'].includes(status?.state))
+		return null;
+	if (status.state !== 'applied')
+		return { state: status.state };
 
+	const { counts, rules, domainStrategy } = status;
+	const unverified = { state: 'unverified' };
+	if (!profile || !['AsIs', 'IPIfNonMatch'].includes(domainStrategy) ||
+	    !Array.isArray(rules) || rules.length === 0 || rules.length > GROUPS.length * 2 || !counts)
+		return unverified;
+
+	const actual = { block: 0, proxy: 0, direct: 0 };
 	let position = -1;
 	for (const rule of rules) {
 		const group = GROUPS.findIndex(({ tag }) => tag === rule?.tag);
 		if (group < 0 || !['domain', 'ip'].includes(rule.kind) || !Array.isArray(rule.values) ||
-		    rule.values.length === 0 || rule.values.length > 512 || !rule.values.every(value =>
-		        typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[^!-~]/.test(value)))
-			return false;
+		    rule.values.length === 0 || rule.values.length > 512)
+			return unverified;
+		const pattern = rule.kind === 'domain' ? /^(?:domain|full|regexp|geosite):.+$/ :
+			/^(?:geoip:[a-z0-9_-]+|[0-9a-fA-F.:]+(?:\/[0-9]+)?)$/;
+		if (!rule.values.every(value => typeof value === 'string' && value.length <= 512 &&
+		    !/[^!-~]/.test(value) && !value.includes('://') && pattern.test(value)))
+			return unverified;
+
 		const next = group * 2 + (rule.kind === 'ip' ? 1 : 0);
 		if (next <= position)
-			return false;
+			return unverified;
 		position = next;
+		actual[rule.tag] += rule.values.length;
 	}
-	return true;
+	return GROUPS.every(({ tag }) => counts[tag] === actual[tag]) ? status : unverified;
 }
 
 function readSettings(data) {
 	if (typeof data.editable !== 'boolean' || !Array.isArray(data.networks) || data.networks.length > 128 ||
 	    (data.routing != null && (!['happ', 'incy'].includes(data.routing.source) ||
 	     (data.routing.managedGeo !== undefined && data.routing.managedGeo !== true) ||
-	     (data.routing.fromSubscription !== undefined && data.routing.fromSubscription !== true))))
+	     (data.routing.fromSubscription !== undefined && data.routing.fromSubscription !== true) ||
+	     (data.routing.legacy !== undefined && data.routing.legacy !== true))))
 		throw new Error('invalid settings');
-	const routing = data.routingStatus;
-	if (routing != null && (!['applied', 'default', 'inactive', 'unverified'].includes(routing.state) ||
-	    (routing.state === 'applied' && (!data.routing || !routing.counts)) ||
-	    (routing.counts != null && (!data.routing || !GROUPS.every(({ tag }) =>
-	        Number.isSafeInteger(routing.counts[tag]) && routing.counts[tag] >= 0)))))
-		throw new Error('invalid routing status');
-	if (routing?.rules !== undefined && (!data.routing || routing.state === 'default' || !validRoutingRules(routing.rules)))
-		delete routing.rules;
+	data.routingStatus = readRoutingStatus(data.routing, data.routingStatus);
 	if (data.capture != null) {
 		const { interface: device, mode = 'selected', sources } = data.capture;
 		if (!validDevice(device) || !['all', 'selected'].includes(mode) ||
@@ -1153,96 +1071,96 @@ function hwidPanel() {
 	};
 }
 
-function routingRuleGroups(rules) {
-	return GROUPS.map(({ tag, title }) => {
-		const conditions = rules.filter(rule => rule.tag === tag).flatMap(({ kind, values }) => [
-			text('p', 'vpn-routing-hint', kind === 'domain' ? 'Домены' : 'IP-адреса и сети'),
-			E('ul', {}, values.map(value => E('li', {}, [text('code', '', value)]))),
+function routingCondition(value) {
+	const match = /^(domain|full|regexp|geosite|geoip):(.+)$/.exec(value);
+	const title = match ? RULE_KINDS[match[1]] : value.includes('/') ? 'Подсеть' : 'IP-адрес';
+	return E('li', { class: 'vpn-routing-route-condition' }, [
+		text('span', 'vpn-routing-route-kind', title),
+		text('code', '', match ? match[2] : value),
+	]);
+}
+
+function routingRuleGroups(rules, counts, expanded) {
+	return GROUPS.filter(({ tag }) => counts[tag] > 0).map(({ tag, title }) => {
+		const conditions = rules.filter(rule => rule.tag === tag)
+			.flatMap(rule => rule.values.map(routingCondition));
+		const group = E('details', { class: 'vpn-routing-advanced vpn-routing-route-group', 'data-route': tag }, [
+			E('summary', {}, [
+				text('span', 'vpn-routing-route-title', title),
+				text('span', 'vpn-routing-route-count', ' · ' + counts[tag]),
+			]),
+			E('div', { class: 'vpn-routing-route-list', tabindex: '0', role: 'region', 'aria-label': 'Условия: ' + title }, [
+				E('ul', {}, conditions),
+			]),
 		]);
-		return E('section', { class: 'vpn-routing-route-group', 'data-route': tag }, [
-			text('h3', 'vpn-routing-route-title', title),
-			...(conditions.length ? conditions : [text('p', 'vpn-routing-hint', 'Отдельных условий нет.')]),
-		]);
+		group.open = expanded.has(tag);
+		return group;
 	});
 }
 
-function routingOverview(editor, refreshSettings) {
+function routingOverview(refreshSettings) {
 	const heading = text('h2', '', 'Маршрутизация', { id: PREFIX + 'route-title' });
 	const refresh = text('button', 'vpn-routing-button', 'Обновить статус', { type: 'button' });
 	const status = text('p', 'vpn-routing-status', 'Загружаем статус маршрутизации…', {
 		role: 'status', 'aria-atomic': 'true', 'data-state': 'busy',
 	});
 	const hint = text('p', 'vpn-routing-hint', '', { hidden: '' });
-	const geodata = text('p', 'vpn-routing-hint', '', { hidden: '' });
-	const counts = E('div', { class: 'vpn-routing-actions', 'aria-label': 'Условия профиля', hidden: '' });
-	const rulesTitle = text('summary', '', '');
-	const ruleGroups = E('div', {
-		class: 'vpn-routing-advanced-body', tabindex: '0', role: 'region', 'aria-label': 'Условия по направлениям',
-	});
-	const rules = E('details', {
-		class: 'vpn-routing-advanced vpn-routing-rules', id: PREFIX + 'current-rules', hidden: '',
-	}, [rulesTitle, ruleGroups]);
-	const remainder = text('p', 'vpn-routing-hint', '', { hidden: '' });
-	const manual = E('details', { class: 'vpn-routing-advanced', id: PREFIX + 'manual-routing' }, [
-		text('summary', '', 'Ручной импорт Happ или INCY'),
-		E('div', { class: 'vpn-routing-advanced-body' }, [editor]),
+	const order = text('p', 'vpn-routing-hint', '');
+	const groups = E('div', { class: 'vpn-routing-route-groups' });
+	const geodata = text('p', 'vpn-routing-hint', 'Загружены базы доменов и IP (GeoSite и GeoIP).', { hidden: '' });
+	const rules = E('div', { class: 'vpn-routing-rules', id: PREFIX + 'current-rules', hidden: '' }, [
+		text('h3', '', 'Действующие правила'), order, groups,
+		text('p', 'vpn-routing-hint', 'Остальной перехваченный трафик — через VPN.'), geodata,
 	]);
 	let displayedRules;
 	refresh.addEventListener('click', refreshSettings);
 	return {
 		node: E('section', { class: 'vpn-routing-pane vpn-routing-devices', 'aria-labelledby': heading.id }, [
 			E('div', { class: 'vpn-routing-section-heading' }, [heading, refresh]),
-			status, hint, counts, rules, remainder, geodata, manual,
+			status, hint, rules,
 		]),
 		update(settings, busy) {
-			const saved = settings?.routing?.source;
-			const format = saved === 'happ' ? 'Happ' : 'INCY';
-			const source = settings?.routing?.fromSubscription ? 'подписки (' + format + ')' : format;
+			const profile = settings?.routing;
 			const runtime = settings?.routingStatus;
+			const applied = runtime?.state === 'applied';
+			const format = profile?.source === 'happ' ? 'Happ' : 'INCY';
 			let label = busy ? 'Загружаем статус маршрутизации…' : 'Статус маршрутизации недоступен';
-			let detail = '', kind = busy ? 'busy' : 'empty';
-			if (runtime?.state === 'applied') {
-				label = 'Правила ' + source + ' применены';
-				detail = 'Условия действуют для перехваченного трафика.';
+			let detail = busy ? '' : 'Обновите статус.', kind = busy ? 'busy' : 'empty';
+			if (applied) {
+				label = profile.fromSubscription
+					? 'Правила подписки (' + format + ') применены'
+					: 'Локальные правила (' + format + ') применены';
+				detail = profile.legacy ? 'Профиль сохранён в прежней версии VPN Routing.' : '';
 				kind = 'ready';
 			} else if (runtime?.state === 'default') {
 				label = 'Весь перехваченный внешний трафик идёт через VPN';
 				detail = 'Роутер и локальные адреса доступны напрямую.';
 				kind = 'ready';
 			} else if (runtime?.state === 'inactive') {
-				label = saved ? 'Профиль ' + source + ' сохранён' : 'VPN отключён';
-				detail = saved ? 'VPN отключён. Правила будут использованы при подключении.'
-					: 'При подключении перехваченный трафик пойдёт через выбранный сервер.';
+				label = 'VPN отключён';
+				detail = profile ? 'Профиль ' + format + ' сохранён. Действующие правила появятся после подключения.'
+					: 'Действующие правила появятся после подключения.';
 			} else if (runtime?.state === 'unverified') {
 				label = 'Применение правил пока не подтверждено';
-				detail = saved ? 'Сохранён профиль ' + source + '. Проверьте статус подключения.'
-					: 'Проверьте статус подключения и обновите данные.';
+				detail = 'Проверьте подключение и обновите статус.';
 				kind = 'warning';
 			}
 			if (label !== status.textContent || kind !== status.dataset.state)
 				setStatus(status, kind, label);
 			hint.hidden = !detail;
 			hint.textContent = detail;
-			if (settings?.routing?.fromSubscription)
-				hint.textContent += ' Профиль обновляется вместе с подпиской.';
-			counts.hidden = !runtime?.counts;
-			counts.replaceChildren(...(runtime?.counts ? GROUPS.map(({ tag, title }) =>
-				text('span', 'vpn-routing-scope', title + ' · ' + runtime.counts[tag])) : []));
-			if (runtime?.rules !== displayedRules) {
-				displayedRules = runtime?.rules;
-				ruleGroups.replaceChildren(...(displayedRules ? [
-					text('p', 'vpn-routing-hint', 'Срабатывает первое подходящее правило.'),
-					...routingRuleGroups(displayedRules),
-				] : []));
+
+			const current = applied ? runtime.rules : undefined;
+			if (current !== displayedRules) {
+				const expanded = new Set(Array.from(groups.querySelectorAll('details[open]'), group => group.dataset.route));
+				groups.replaceChildren(...(applied ? routingRuleGroups(current, runtime.counts, expanded) : []));
+				displayedRules = current;
 			}
-			rules.hidden = !displayedRules;
-			rulesTitle.textContent = runtime?.state === 'applied' ? 'Действующие правила' : 'Сохранённые правила';
-			remainder.hidden = !runtime?.counts && !displayedRules;
-			remainder.textContent = runtime?.state === 'applied' ? 'Остальной перехваченный трафик идёт через VPN.'
-				: 'При применении профиля остальной перехваченный трафик пойдёт через VPN.';
-			geodata.hidden = settings?.routing?.managedGeo !== true;
-			geodata.textContent = runtime?.state === 'applied' ? 'Xray загрузил базы GeoIP и GeoSite.'
-				: 'Для профиля выбраны базы GeoIP и GeoSite.';
+			rules.hidden = !applied;
+			geodata.hidden = !applied || profile.managedGeo !== true;
+			order.textContent = 'Срабатывает первое совпадение при проверке сверху вниз.' +
+				(runtime?.domainStrategy === 'IPIfNonMatch'
+					? ' Если домен не совпал ни с одним условием, возможна повторная проверка по IP.' : '');
 			refresh.disabled = busy;
 		},
 	};
@@ -1367,10 +1285,10 @@ function dnsPanel(request) {
 	};
 }
 
-function settingsPanel(routing, refreshConnection) {
+function settingsPanel(refreshConnection) {
 	const identity = hwidPanel();
 	const capture = capturePanel(values => request('save_capture', values), () => request('settings'));
-	const overview = routingOverview(routing.node, () => request('settings'));
+	const overview = routingOverview(() => request('settings'));
 	const dns = dnsPanel(request);
 	const errors = new Map(Object.entries({
 		settings_busy: 'Отключите VPN Routing, чтобы сохранить настройки.',
@@ -1378,11 +1296,6 @@ function settingsPanel(routing, refreshConnection) {
 		settings_unavailable: 'Не удалось получить список сетей. Обновите список.',
 		capture_policy: 'Проверьте интерфейс LAN и, если выбран отдельный список устройств, их IPv4-адреса.',
 		policy_invalid: 'LuCI не смог прочитать сохранённые настройки VPN Routing.',
-		routing_invalid: 'Профиль не подходит для подключения VPN Routing. Проверьте правила.',
-		routing_assets: 'Проверьте файлы геоданных на роутере и их контрольные суммы.',
-		routing_assets_download: 'Не удалось скачать геоданные. Проверьте интернет на роутере и повторите сохранение.',
-		routing_assets_invalid: 'Контрольная сумма геоданные не совпала. Повторите загрузку позже.',
-		routing_check_failed: 'Xray отклонил правила. Проверьте профиль и повторите.',
 		dependency_missing: 'На роутере отсутствует один из компонентов VPN Routing.',
 		storage_error: 'LuCI не смог сохранить настройки. Повторите попытку.',
 		request_too_large: 'Сократите входные данные и повторите попытку.',
@@ -1399,13 +1312,11 @@ function settingsPanel(routing, refreshConnection) {
 	let busy = false;
 	let refreshPending = false;
 	let dnsRefreshPending = false;
-	routing.bind(values => request('save_routing', values));
 	updateControls();
 
 	function updateControls() {
 		capture.setControls(settings?.editable === true && !busy, busy);
 		identity.update(settings?.hwid, busy);
-		routing.update(settings, busy);
 		overview.update(settings, busy);
 		dns.setBusy(busy);
 	}
@@ -1419,22 +1330,20 @@ function settingsPanel(routing, refreshConnection) {
 			return;
 		}
 		const reading = action === 'settings';
-		const savingRouting = action === 'save_routing';
 		const isDns = DNS_ACTIONS.has(action);
 		const dnsMessages = {
 			dns_settings: ['Загружаем DNS…', 'Не удалось получить текущий DNS. Обновите данные.'],
 			check_dns: ['Проверяем текущий DNS…', 'Не удалось проверить DNS. Повторите запрос.'],
 			apply_dns: ['Проверяем и применяем DNS…', 'Не удалось подтвердить применение DNS. Обновите данные.'],
 		};
-		const target = isDns ? dns.feedback : savingRouting ? routing.feedback : capture.feedback;
+		const target = isDns ? dns.feedback : capture.feedback;
 		const controller = new AbortController();
-		const timeout = window.setTimeout(() => controller.abort(), isDns || savingRouting ? 45000 : 10000);
+		const timeout = window.setTimeout(() => controller.abort(), isDns ? 45000 : 10000);
 		let failure = isDns ? dnsMessages[action][1] : reading ? 'Не удалось загрузить настройки. Обновите список.'
 			: 'Не удалось подтвердить сохранение. Обновите настройки.';
 		let unknownDns = action === 'apply_dns';
 		target.hidden = false;
-		setStatus(target, 'busy', isDns ? dnsMessages[action][0] : reading ? 'Загружаем настройки…'
-			: savingRouting ? 'Проверяем и сохраняем правила…' : 'Сохраняем настройки…');
+		setStatus(target, 'busy', isDns ? dnsMessages[action][0] : reading ? 'Загружаем настройки…' : 'Сохраняем настройки…');
 		updateControls();
 		try {
 			if (!L.env.token) {
@@ -1482,9 +1391,7 @@ function settingsPanel(routing, refreshConnection) {
 				if (message)
 					setStatus(target, 'warning', message);
 			} else {
-				const message = savingRouting && !settings.routing ? 'Сохранённые правила убраны.'
-					: 'Настройки сохранены. Они вступят в силу при следующем подключении.';
-				setStatus(target, 'ready', message);
+				setStatus(target, 'ready', 'Настройки сохранены. Они вступят в силу при следующем подключении.');
 				if (action === 'save_capture')
 					refreshConnection();
 			}
@@ -1518,10 +1425,10 @@ function settingsPanel(routing, refreshConnection) {
 	};
 }
 
-function application(routing) {
+function application() {
 	const hint = text('p', 'vpn-routing-hint', '');
 	const connection = connectionPanel();
-	const settings = settingsPanel(routing, connection.refresh);
+	const settings = settingsPanel(connection.refresh);
 	const tabs = [
 		{ key: 'connection', title: 'Подключение', hint: 'Выберите сервер подписки или сохранённый резерв.', content: connection.node },
 		{ key: 'settings', title: 'Настройки', hint: 'Маршрутизация, локальный DNS и устройства в сети.', content: settings.node },
@@ -1587,313 +1494,6 @@ return view.extend({
 	handleReset: null,
 
 	render() {
-		const modes = E('fieldset', { class: 'vpn-routing-source' }, [text('legend', 'vpn-routing-label', 'Источник правил')]);
-		for (const [key, label] of [['happ', 'Happ'], ['incy', 'INCY']]) {
-			const radio = E('input', { type: 'radio', name: 'source', value: key, id: PREFIX + key });
-			radio.checked = key === 'happ';
-			modes.appendChild(E('label', { class: 'vpn-routing-source-option', for: radio.id }, [radio, text('span', '', label)]));
-		}
-
-		const headers = field('headers', 'Сохранённые заголовки', { rows: 4, help: 'Вставьте строку routing: … из сохранённых заголовков Happ.' });
-		const inbound = field('inbound', 'Тег входа Xray для черновика', {
-			help: 'При сохранении VPN Routing назначает тег своего входа автоматически.',
-		});
-		inbound.input.value = 'vpn-routing-tproxy';
-		headers.input.required = inbound.input.required = true;
-		const profile = field('profile', 'Сохранённый JSON профиля INCY', { rows: 5, placeholder: '{ … }' });
-		const address = field('source-url', 'Доверенный адрес JSON', {
-			type: 'url', placeholder: 'https://profiles.example.invalid/routing.json',
-			help: 'Укажите точный адрес профиля из autorouting. LuCI использует вставленный JSON.',
-		});
-		const incyFields = E('div', { class: 'vpn-routing-incy-fields', id: PREFIX + 'incy-fields', hidden: '' }, [
-			profile.node, address.node,
-		]);
-		const regex = field('regex', 'Разрешённые regexp', { rows: 2, help: 'По одному правилу с префиксом regexp: на строку.' });
-		const geo = ['geoip', 'geosite'].map(kind => ({
-			kind,
-			hash: field(kind + '-sha256', 'SHA-256 ' + kind + '.dat', { placeholder: '64 шестнадцатеричных символа' }),
-			categories: field(kind + '-categories', 'Категории ' + kind, { rows: 2, help: 'По одной категории на строку, без префикса.' }),
-		}));
-		const advanced = E('details', { class: 'vpn-routing-advanced', id: PREFIX + 'advanced' }, [
-			text('summary', '', 'Расширенные параметры'),
-			E('div', { class: 'vpn-routing-advanced-body' }, [
-				inbound.node, regex.node,
-				text('p', 'vpn-routing-hint', 'Для профиля VPN Routing базы загрузятся при сохранении. Для своих DAT укажите хеши файлов и категории.'),
-				...geo.flatMap(item => [item.hash.node, item.categories.node]),
-			]),
-		]);
-		const check = text('button', 'vpn-routing-button vpn-routing-primary', 'Проверить профиль', { id: PREFIX + 'check', type: 'submit' });
-		const fixture = text('button', 'vpn-routing-button', 'Подставить пример', { id: PREFIX + 'fixture', type: 'button' });
-		const status = text('p', 'vpn-routing-status', 'Вставьте профиль или подставьте пример.', {
-			id: PREFIX + 'status', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-state': 'empty',
-		});
-		const debug = text('code', '', '');
-		const diagnostics = E('details', { class: 'vpn-routing-rule-details', hidden: '' }, [
-			text('summary', '', 'Диагностика'),
-			E('p', { class: 'vpn-routing-diagnostic' }, [debug]),
-		]);
-		const output = E('div', { class: 'vpn-routing-result-content', id: PREFIX + 'result' });
-		const download = text('button', 'vpn-routing-button', 'Выгрузить черновик JSON', {
-			id: PREFIX + 'download', type: 'button', 'aria-describedby': status.id, disabled: '',
-		});
-		const savedRoute = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'saved-routing', role: 'status' });
-		const saveFeedback = text('p', 'vpn-routing-status', '', { id: PREFIX + 'routing-status', role: 'status', 'aria-atomic': 'true', hidden: '' });
-		const save = text('button', 'vpn-routing-button vpn-routing-primary', 'Сохранить правила', {
-			type: 'button', 'aria-describedby': savedRoute.id, disabled: '',
-		});
-		const clear = text('button', 'vpn-routing-button', 'Убрать сохранённые правила', {
-			type: 'button', 'aria-describedby': savedRoute.id, disabled: '',
-		});
-		const result = E('section', { class: 'vpn-routing-pane vpn-routing-result', 'aria-labelledby': PREFIX + 'result-title' }, [
-			text('h2', '', 'Правила для подключения', { id: PREFIX + 'result-title' }),
-			savedRoute, status, diagnostics, output,
-			E('div', { class: 'vpn-routing-actions' }, [save, download, clear]), saveFeedback,
-		]);
-		const form = E('form', { class: 'vpn-routing-pane vpn-routing-form', novalidate: '', 'aria-labelledby': PREFIX + 'form-title' }, [
-			text('h2', '', 'Правила трафика', { id: PREFIX + 'form-title' }), modes, headers.node, incyFields, advanced,
-			E('div', { class: 'vpn-routing-actions' }, [check, fixture]),
-		]);
-
-		let revision = 0;
-		let active = null;
-		let downloadable = null;
-		let settings = null;
-		let saving = false;
-		const mode = () => modes.querySelector('input:checked').value;
-
-		function updateSaveActions() {
-			const writable = settings?.editable === true && !saving;
-			save.disabled = !writable || !downloadable;
-			clear.hidden = !settings?.routing;
-			clear.disabled = !writable || !settings?.routing;
-			check.classList.toggle('vpn-routing-primary', save.disabled);
-		}
-
-		function setStatus(kind, message, detail) {
-			status.dataset.state = kind;
-			status.textContent = message;
-			debug.textContent = diagnostic(detail);
-			diagnostics.hidden = !debug.textContent;
-			diagnostics.open = false;
-			output.setAttribute('aria-busy', kind === 'busy' ? 'true' : 'false');
-			check.disabled = kind === 'busy';
-			check.textContent = kind === 'busy' ? 'Проверяем…' : 'Проверить профиль';
-		}
-
-		function invalidate() {
-			revision++;
-			if (active) {
-				active.abort();
-				active = null;
-			}
-			downloadable = null;
-			download.disabled = true;
-			saveFeedback.hidden = true;
-			updateSaveActions();
-			output.replaceChildren();
-			for (const input of form.querySelectorAll('[aria-invalid]'))
-				clearFieldError(input);
-			if (status.dataset.state !== 'empty')
-				setStatus('idle', 'Данные изменены. Проверьте профиль ещё раз.');
-		}
-
-		function clearFieldError(input) {
-			if (!input.hasAttribute('aria-invalid'))
-				return;
-			input.removeAttribute('aria-invalid');
-			const refs = (input.getAttribute('aria-describedby') || '').split(/\s+/)
-				.filter(ref => ref && ref !== status.id);
-			if (refs.length)
-				input.setAttribute('aria-describedby', refs.join(' '));
-			else
-				input.removeAttribute('aria-describedby');
-		}
-
-		function syncMode() {
-			const isIncy = mode() === 'incy';
-			incyFields.hidden = !isIncy;
-			profile.input.required = address.input.required = isIncy;
-			headers.description.textContent = isIncy
-				? 'Вставьте строку autorouting: … из сохранённых заголовков INCY.'
-				: 'Вставьте строку routing: … из сохранённых заголовков Happ.';
-			headers.input.placeholder = isIncy ? 'autorouting: incy://autorouting/onadd/…' : 'routing: happ://routing/onadd/…';
-		}
-
-		function collect() {
-			const source = mode();
-			const inboundTag = inbound.input.value.trim();
-			if (!headers.input.value.trim())
-				problem('Вставьте сохранённый заголовок.', headers.input);
-			if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(inboundTag)) {
-				advanced.open = true;
-				problem('Укажите тег входа. Допустимы латинские буквы, цифры, точка, дефис и подчёркивание.', inbound.input);
-			}
-			const policy = { inboundTag, routeOrder: ORDER };
-			const allowedRegex = lines(regex.input.value);
-			if (allowedRegex.length)
-				policy.allowedRegex = allowedRegex;
-			if (geo.some(item => item.hash.input.value.trim() || item.categories.input.value.trim())) {
-				policy.geo = {};
-				for (const item of geo) {
-					const sha256 = item.hash.input.value.trim().toLowerCase();
-					if (!/^[a-f0-9]{64}$/.test(sha256)) {
-						advanced.open = true;
-						problem('Для DAT укажите SHA-256 обоих файлов. Хеш содержит 64 символа.', item.hash.input);
-					}
-					policy.geo[item.kind] = { sha256, categories: lines(item.categories.input.value) };
-				}
-			}
-			if (source === 'incy') {
-				if (!profile.input.value.trim())
-					problem('Вставьте сохранённый JSON профиля INCY.', profile.input);
-				const url = address.input.value.trim();
-				if (!url.startsWith('https://') || url.length <= 'https://'.length)
-					problem('Укажите HTTPS-адрес JSON из заголовка autorouting.', address.input);
-				policy.incySource = { url };
-			}
-
-			const payload = {
-				source,
-				headers: headers.input.value,
-				policy: JSON.stringify(policy),
-				profile: source === 'incy' ? profile.input.value : '',
-			};
-			const utf8 = new TextEncoder();
-			for (const [key, input] of [['headers', headers.input], ['profile', profile.input], ['policy']]) {
-				if (utf8.encode(payload[key]).length > LIMITS[key])
-					problem('Размер поля превышает лимит ' + LIMITS[key] / 1024 + ' КиБ.', input);
-			}
-			if (!L.env.token)
-				problem('Сессия LuCI недоступна. Откройте страницу заново.');
-			const body = new URLSearchParams(Object.assign({ token: L.env.token }, payload));
-			if (body.toString().length > LIMITS.body)
-				problem('Данные запроса превышают 96 КиБ после кодирования. Оставьте нужный заголовок и уберите лишние данные.');
-			return { body, inboundTag };
-		}
-
-		form.addEventListener('input', event => {
-			if (event.target.name === 'source')
-				return;
-			invalidate();
-		});
-		modes.addEventListener('change', () => {
-			syncMode();
-			invalidate();
-		});
-		fixture.addEventListener('click', () => {
-			const sample = JSON.stringify({
-				GlobalProxy: 'true', DomainStrategy: 'IPIfNonMatch', RouteOrder: ORDER,
-				DirectSites: ['domain:demo.test'], DirectIp: ['192.0.2.8/32'],
-				ProxySites: ['full:video.demo.test'], ProxyIp: [],
-				BlockSites: ['full:ads.demo.test'], BlockIp: [],
-			}, null, 2);
-			const url = 'https://profiles.example.invalid/routing.json';
-			headers.input.value = mode() === 'happ' ? 'routing: happ://routing/onadd/' + btoa(sample)
-				: 'autorouting: incy://autorouting/onadd/' + url;
-			profile.input.value = mode() === 'incy' ? sample : '';
-			address.input.value = mode() === 'incy' ? url : '';
-			inbound.input.value = 'vpn-routing-tproxy';
-			for (const item of [regex, ...geo.flatMap(entry => [entry.hash, entry.categories])])
-				item.input.value = '';
-			advanced.open = false;
-			invalidate();
-			setStatus('idle', 'Пример подставлен. Можно проверить профиль.');
-		});
-
-		form.addEventListener('submit', async event => {
-			event.preventDefault();
-			invalidate();
-			const current = revision;
-			let prepared;
-			try {
-				prepared = collect();
-			} catch (error) {
-				setStatus('error', error.message);
-				if (error.input) {
-					const refs = error.input.getAttribute('aria-describedby');
-					error.input.setAttribute('aria-invalid', 'true');
-					error.input.setAttribute('aria-describedby', (refs ? refs + ' ' : '') + status.id);
-					error.input.focus();
-				}
-				return;
-			}
-
-			const controller = active = new AbortController();
-			const timeout = window.setTimeout(() => controller.abort(), 15000);
-			setStatus('busy', 'Проверяем правила профиля…');
-			try {
-				const reply = await post('preview', prepared.body, controller.signal);
-				if (current !== revision)
-					return;
-				if (reply.status === 403 || reply.status === 401) {
-					setStatus('error', 'Проверка недоступна. Перезайдите в LuCI и проверьте права доступа.');
-					return;
-				}
-				if (reply.status === 405 || reply.status === 413) {
-					setStatus('error', reply.status === 413 ? 'LuCI отклонил размер запроса. Сократите входные данные.'
-						: 'LuCI отклонил метод проверки. Откройте страницу заново.');
-					return;
-				}
-				const received = await reply.json();
-				if (current !== revision)
-					return;
-				if (!reply.ok || !received || received.ok !== true) {
-					const messages = {
-						invalid_request: 'LuCI отклонил запрос. Проверьте обязательные поля.',
-						too_large: 'LuCI отклонил размер запроса. Сократите входные данные.',
-						rejected: 'Профиль не прошёл проверку. Исправьте данные и проверьте ещё раз.',
-					};
-					const code = received && received.error;
-					const message = Object.prototype.hasOwnProperty.call(messages, code) ? messages[code] : 'Сервис проверки недоступен. Попробуйте ещё раз.';
-					setStatus('error', message, received && received.detail);
-					return;
-				}
-				const candidate = parseCandidate(received.candidate, prepared.inboundTag);
-				output.replaceChildren(...resultDetails(candidate));
-				downloadable = { candidate: received.candidate, body: prepared.body };
-				download.disabled = false;
-				updateSaveActions();
-				setStatus('ready', received.managedGeo === true
-					? 'Черновик готов. GeoIP и GeoSite загрузятся при сохранении.'
-					: 'Черновик правил готов.');
-			} catch (error) {
-				if (current === revision)
-					setStatus('error', error.name === 'AbortError' ? 'LuCI не ответил вовремя. Повторите проверку.'
-						: 'Не удалось получить черновик от LuCI. Повторите проверку.');
-			} finally {
-				window.clearTimeout(timeout);
-				if (current === revision)
-					active = null;
-			}
-		});
-		download.addEventListener('click', () => {
-			if (downloadable)
-				exportCandidate(downloadable.candidate);
-		});
-		syncMode();
-
-		return application({
-			node: E('div', { class: 'vpn-routing-workbench' }, [form, result]),
-			feedback: saveFeedback,
-			update(data, busy) {
-				settings = data;
-				saving = busy;
-				const summary = settings?.editable === false ? 'Отключите VPN Routing, чтобы изменить правила.'
-					: 'Сохранённые правила вступят в силу при следующем подключении.';
-				if (summary !== savedRoute.textContent)
-					savedRoute.textContent = summary;
-				updateSaveActions();
-			},
-			bind(saveRouting) {
-				save.addEventListener('click', () => {
-					if (!save.disabled && downloadable)
-						saveRouting(downloadable.body);
-				});
-				clear.addEventListener('click', () => {
-					if (!clear.disabled)
-						saveRouting({ source: 'none' });
-				});
-			},
-		});
+		return application();
 	},
 });
