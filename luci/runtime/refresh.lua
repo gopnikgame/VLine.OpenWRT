@@ -32,6 +32,7 @@ while true do
         delay = (busy or recovery) and idle_interval or retry_interval
         if once or not busy then
             local status = busy and "busy" or (recovery and "recovery pending" or "failed")
+            if err == "memory_pressure" then status = "deferred for memory pressure" end
             io.stderr:write("VPN Routing subscription refresh (" .. status .. ").\n")
         end
         if once then os.exit(1) end

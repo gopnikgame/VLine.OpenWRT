@@ -167,7 +167,7 @@ return function(json, platform, core, hysteria_auth)
         return true
     end
 
-    local function normalize(fields)
+    local function normalize(fields, vision_udp443)
         if not json.is_object(fields) or fields.protocol ~= "vless" or fields.tag ~= "proxy"
             or not json.is_object(fields.settings) then return nil end
         local peers = fields.settings.vnext
@@ -185,6 +185,9 @@ return function(json, platform, core, hysteria_auth)
         if not transport_options(fields, stream) or not security_options(fields, peer.address, stream) then return nil end
         local address = pinned_ipv4(peer.address)
         if not address then return nil end
+        local adjustable = stream.network == "raw" and (stream.security == "reality" or stream.security == "tls")
+            and user.flow == "xtls-rprx-vision"
+        local flow = vision_udp443 and adjustable and "xtls-rprx-vision-udp443" or user.flow
 
         -- Retain no settings that can add a second dial path or a chained proxy.
         return json.object({
@@ -192,11 +195,11 @@ return function(json, platform, core, hysteria_auth)
             settings = json.object({ vnext = json.array({
                 json.object({
                     address = address, port = port, users = json.array({
-                        json.object({ id = user.id, flow = user.flow, encryption = user.encryption }),
+                        json.object({ id = user.id, flow = flow, encryption = user.encryption }),
                     }),
                 }),
             }) }),
-        })
+        }), adjustable
     end
 
     local function normalize_hysteria(fields, auth)
@@ -221,7 +224,7 @@ return function(json, platform, core, hysteria_auth)
         })
     end
 
-    local function outbound(dir, link)
+    local function outbound(dir, link, vision_udp443)
         if type(link) ~= "string" or #link > 8192 or link:find("[^!-~]") or link:find("#", 1, true) then
             return nil, "invalid_server"
         end
@@ -245,10 +248,14 @@ return function(json, platform, core, hysteria_auth)
         if not body then return nil, "probe_failed" end
         local decoded, fields = pcall(json.decode, body)
         if not decoded then return nil, "invalid_server" end
-        local result
-        if vless then result = normalize(fields) else result = normalize_hysteria(fields, auth) end
+        local result, adjustable
+        if vless then
+            result, adjustable = normalize(fields, vision_udp443)
+        else
+            result = normalize_hysteria(fields, auth)
+        end
         if not result then return nil, "invalid_server" end
-        return result
+        return result, nil, adjustable
     end
 
     local function valid_probe_url(url)
@@ -333,7 +340,10 @@ return function(json, platform, core, hysteria_auth)
                 outbounds = json.array({ selected }),
             })
             if not platform.write(config_path, json.encode(config)) then return nil, "probe_failed" end
-            local process = platform.spawn({ xray, "run", "-config", config_path }, { lifetime = 14 })
+            if not platform.xray_check_allowed() then return nil, "memory_pressure" end
+            local process = platform.spawn({ xray, "run", "-config", config_path }, {
+                lifetime = 14, env = platform.xray_env(),
+            })
             if not process then return nil, "probe_failed" end
             local ok, outcome, reason = pcall(owned_head, process, port, user, password, url, dir)
             local stopped = platform.stop(process)
@@ -341,7 +351,8 @@ return function(json, platform, core, hysteria_auth)
             return outcome, reason
         end)
         if outcome then return outcome end
-        return nil, reason == "dependency_missing" and reason or "probe_failed"
+        if reason == "dependency_missing" or reason == "memory_pressure" then return nil, reason end
+        return nil, "probe_failed"
     end
 
     return { outbound = outbound, head = head, check = check }

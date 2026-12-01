@@ -1,12 +1,14 @@
 #!/bin/sh
 
 root=${IPKG_INSTROOT:-}
-for name in vpn-routing-guard vpn-routing-restore vpn-routing-subscription; do
+for name in vpn-routing-guard vpn-routing-restore vpn-routing-subscription vpn-routing-failover; do
     script="$root/etc/init.d/$name"
     /bin/sh "$root/etc/rc.common" "$script" enable &&
         /bin/sh "$root/etc/rc.common" "$script" enabled || exit 1
 done
 
 if [ -z "$root" ]; then
-    /etc/init.d/vpn-routing-subscription start || exit 1
+    for name in vpn-routing-subscription vpn-routing-failover; do
+        "/etc/init.d/$name" start || exit 1
+    done
 fi

@@ -9,11 +9,16 @@ local files = {}
 local xray_code, xray_present, writes_allowed = 0, true, true
 local asset_mode, digest_ok, calls = "rw-r--r--", true, 0
 local active_mode = "rw-------"
+local check_allowed = true
 
 local platform = {
     runtime_dir = "/run/vpn-routing",
     dependency = function(name) assert(name == "xray"); return xray end,
     xray_assets = function() return assets end,
+    xray_check_allowed = function() return check_allowed end,
+    xray_env = function(asset_dir)
+        return { XRAY_LOCATION_ASSET = asset_dir or assets, GOGC = "60", GOMEMLIMIT = "80MiB" }
+    end,
     executable = function(path) return path ~= xray or xray_present end,
     tcp_port = function() return 32109 end,
     random_hex = function() return string.rep("1", 32) end,
@@ -43,6 +48,7 @@ local platform = {
         assert(#argv == 5 and argv[1] == xray and argv[2] == "run" and argv[3] == "-test"
             and argv[4] == "-config" and argv[5] == dir .. "/candidate.json")
         assert(options.env.XRAY_LOCATION_ASSET == assets)
+        assert(options.env.GOGC == "60" and options.env.GOMEMLIMIT == "80MiB")
         return xray_code
     end,
 }
@@ -121,6 +127,11 @@ local outbound = json.object({ tag = "proxy", protocol = "vless" })
 local candidate = assert(service.stage(dir, outbound, routes))
 assert(candidate.health_port == 32109)
 local cfg = json.decode(candidate.bytes)
+check_allowed, before = false, calls
+rejected("memory_pressure", service.validate_routing(dir, routes))
+rejected("memory_pressure", service.stage(dir, outbound, routes))
+assert(calls == before and files[dir .. "/candidate.json"] == candidate.bytes)
+check_allowed = true
 assert(not cfg.dns and #cfg.outbounds == 3 and json.equal(cfg.outbounds[1], outbound))
 assert(cfg.outbounds[2].tag == "direct" and cfg.outbounds[2].protocol == "freedom")
 assert(cfg.outbounds[3].tag == "block" and cfg.outbounds[3].protocol == "blackhole")
@@ -136,10 +147,13 @@ assert(#baseline.outbounds == 1 and not baseline.routing and not baseline.inboun
 assert(not service.routing_matches(routes, candidate.health_port))
 files[active_config] = candidate.bytes
 assert(service.routing_matches(routes, candidate.health_port))
+assert(service.health_password(candidate.health_port) == candidate.password)
+assert(not service.health_password(candidate.health_port + 1))
 assert(not service.routing_matches(routes, candidate.health_port + 1))
 assert(not service.routing_matches(nil, candidate.health_port))
 active_mode = "rw-r--r--"
 assert(not service.routing_matches(routes, candidate.health_port))
+assert(not service.health_password(candidate.health_port))
 active_mode = "rw-------"
 cfg.routing.rules[2], cfg.routing.rules[3] = cfg.routing.rules[3], cfg.routing.rules[2]
 files[active_config] = json.encode(cfg)

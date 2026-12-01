@@ -148,6 +148,30 @@ function M.xray_assets()
     return M.dependency("xray") == deps_dir .. "xray" and "/usr/share/vpn-routing/xray" or "/usr/share/xray"
 end
 
+local function memory_kib(field)
+    local meminfo = M.read("/proc/meminfo", 16 * 1024)
+    if not meminfo then return nil end
+    local value = ("\n" .. meminfo .. "\n"):match("\n" .. field .. ":[ \t]*(%d+)[ \t]+kB[ \t]*\n")
+    return tonumber(value)
+end
+
+function M.xray_env(asset_dir)
+    local env = { XRAY_LOCATION_ASSET = asset_dir or M.xray_assets() }
+    local total = memory_kib("MemTotal")
+    if total and total > 0 and total <= 256 * 1024 then
+        env.GOGC = "60"
+        env.GOMEMLIMIT = "80MiB"
+    end
+    return env
+end
+
+function M.xray_check_allowed()
+    -- The runtime config stays reserved while procd waits to respawn Xray.
+    if not M.lstat(M.runtime_dir .. "/xray.json") then return true end
+    local available = memory_kib("MemAvailable")
+    return not available or available >= 64 * 1024
+end
+
 function M.sleep(seconds)
     local whole = math.floor(seconds)
     nixio.nanosleep(whole, math.floor((seconds - whole) * 1e9))

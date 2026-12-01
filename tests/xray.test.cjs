@@ -65,7 +65,7 @@ async function withXray(args, exercise) {
     await waitFor(() => {
       assert.ifError(state.error);
       assert.equal(state.closed, false, `Xray stopped before startup\n${state.log.slice(-500)}`);
-      return state.log.includes('Xray 26.10.31 started');
+      return state.log.includes('Xray 26.11.9 started');
     }, () => 'Xray did not start on loopback');
     await exercise(state);
   } finally {
@@ -108,11 +108,11 @@ async function assertRoute(state, port, target, expected, sniffedHost) {
   }
 }
 
-test('Xray 26.10.31 validates and dispatches the generated Happ routing', {
+test('Xray 26.11.9 validates and dispatches the generated Happ routing', {
   skip: !xray && 'Set XRAY_BIN to run the native Xray suite',
   timeout: 30000,
 }, async t => {
-  assert.match(run(xray, ['version']), /^Xray 26\.10\.31\b/);
+  assert.match(run(xray, ['version']), /^Xray 26\.11\.9\b/);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vpn-routing-xray-test-'));
   const stage = path.join(work, 'conf.d');
   const files = new Set();

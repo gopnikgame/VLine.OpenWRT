@@ -9,10 +9,12 @@ if [ -z "$root" ]; then
         echo "Disconnect VPN Routing in LuCI before removing or upgrading this package." >&2
         exit 1
     fi
+    /etc/init.d/vpn-routing-failover stop >/dev/null 2>&1 || :
     /etc/init.d/vpn-routing-subscription stop >/dev/null 2>&1 || :
     "$script" stop >/dev/null 2>&1 || :
 fi
 [ "${1:-}" != upgrade ] || exit 0
-/bin/sh "$root/etc/rc.common" "$root/etc/init.d/vpn-routing-subscription" disable &&
+/bin/sh "$root/etc/rc.common" "$root/etc/init.d/vpn-routing-failover" disable &&
+    /bin/sh "$root/etc/rc.common" "$root/etc/init.d/vpn-routing-subscription" disable &&
     /bin/sh "$root/etc/rc.common" "$script" disable &&
     /bin/sh "$root/etc/rc.common" "$root/etc/init.d/vpn-routing-guard" disable

@@ -70,12 +70,22 @@ const luaHarness = [
     '                        name = params.name, snapshot = "reserve-fixture" }) }',
     '                end',
     '                if action == "remove_reserve" then return { state = "disconnected" } end',
+    '                if action == "save_failover" then',
+    '                    for key, value in pairs(fixture.expectedParams) do assert(params[key] == value) end',
+    '                    return { state = "disconnected", failover = json.object({ enabled = params.enabled == "1",',
+    '                        autoReturn = params.autoReturn == "1", revision = "revision-next", state = "idle",',
+    '                        servers = json.array({',
+    '                            json.object({ id = "one", name = "Основной", available = true }),',
+    '                            json.object({ id = "reserve-two", name = "Резерв", available = true }),',
+    '                        }) }) }',
+    '                end',
     '                if action == "subscription" and params.confirmHost then',
     '                    assert(params.confirmHost == "outside.example.test")',
     '                    return { snapshot = "fixture", servers = json.array() }',
     '                end',
-    '                if action == "settings" or action == "save_capture" or action == "save_routing" then',
-    '                    return { editable = true, networks = json.array(), hwid = fixture.hwid }',
+    '                if action == "settings" or action == "save_capture" or action == "save_routing" or action == "save_quic" then',
+    '                    return { editable = true, networks = json.array(), hwid = fixture.hwid,',
+    '                        visionUdp443 = params.enabled == "1" }',
     '                end',
     '                return nil, "source_not_allowed"',
     '            end }',
@@ -110,7 +120,7 @@ function fixtures(t) {
         const result = spawnSync(lua, [script, root, handler, options.method || 'preview'], {
             input: JSON.stringify({
                 params, env, context, noParse: !!options.noParse, failure: options.failure, hwid: options.hwid,
-                expectedActive: options.expectedActive,
+                expectedActive: options.expectedActive, expectedParams: options.expectedParams,
             }),
             encoding: 'utf8', timeout: 6000, windowsHide: true,
         });
@@ -128,14 +138,35 @@ test('LuCI menu and POST paths inherit admin authentication', () => {
     assert.deepEqual(menu[base].action, { type: 'view', path: 'vpn-routing/preview' });
     assert.equal(menu[base + '/restore'], undefined);
     for (const suffix of ['preview', 'subscription', 'connect', 'disconnect', 'status', 'probe',
-        'remove_subscription', 'save_reserve', 'remove_reserve',
-        'settings', 'save_capture', 'save_routing', 'dns_settings', 'check_dns', 'apply_dns']) {
+        'remove_subscription', 'save_reserve', 'remove_reserve', 'save_failover',
+        'settings', 'save_capture', 'save_routing', 'save_quic', 'dns_settings', 'check_dns', 'apply_dns']) {
         assert.equal(menu[base + '/' + suffix].action.post, true);
         assert.equal(menu[base + '/' + suffix].action.module, 'luci.vpn_routing');
         assert.equal(menu[base + '/' + suffix].action.function, suffix);
         assert.equal(menu[base + '/' + suffix].auth, undefined);
         assert.equal(menu[base + '/' + suffix].cors, undefined);
     }
+});
+
+test('LuCI saves ordered failover selections and requires an authenticated POST', (t) => {
+    const call = fixtures(t);
+    const options = { method: 'save_failover' };
+    const selection = { enabled: '1', autoReturn: '1', snapshot: 'list-id',
+        revision: 'revision-old', servers: 'one reserve-two' };
+    const [status, response] = call({ token, ...selection }, { ...options, expectedParams: selection });
+    assert.equal(status, 200);
+    assert.deepEqual(response.failover, {
+        enabled: true, autoReturn: true, revision: 'revision-next', state: 'idle',
+        servers: [{ id: 'one', name: 'Основной', available: true }, { id: 'reserve-two', name: 'Резерв', available: true }],
+    });
+    const disabled = { enabled: '0', revision: 'revision-next' };
+    const [disabledStatus, disabledResponse] = call({ token, ...disabled }, { ...options, expectedParams: disabled });
+    assert.equal(disabledStatus, 200);
+    assert.equal(disabledResponse.failover.enabled, false);
+    assert.equal(call({ token: 'other', ...selection }, options)[0], 403);
+    assert.equal(call({ token, ...selection, snapshot: ['first', 'second'] }, options)[0], 400);
+    assert.deepEqual(call({ token, ...selection }, { ...options, failure: 'stale_snapshot' }),
+        [409, { ok: false, error: 'stale_snapshot' }]);
 });
 
 test('LuCI DNS actions enforce authenticated POST and a bounded form', (t) => {
@@ -160,6 +191,25 @@ test('LuCI DNS actions enforce authenticated POST and a bounded form', (t) => {
         [503, { ok: false, error: 'dns_dependency' }]);
     assert.deepEqual(call({ token, profile: 'yandex' }, { method: 'apply_dns', failure: 'dns_rollback_failed' }),
         [500, { ok: false, error: 'dns_rollback_failed' }]);
+});
+
+test('LuCI QUIC accepts only a boolean setting through authenticated POST', (t) => {
+    const call = fixtures(t);
+    const options = { method: 'save_quic' };
+    for (const flag of ['0', '1']) {
+        assert.deepEqual(call({ token, enabled: flag }, options),
+            [200, { ok: true, editable: true, networks: [], visionUdp443: flag === '1' }]);
+    }
+    for (const params of [{}, { enabled: 'x' }, { enabled: '10' }, { enabled: 1 },
+        { enabled: ['0', '1'] }, { enabled: '1', server: 'fixture' }]) {
+        assert.deepEqual(call({ token, ...params }, options),
+            [400, { ok: false, error: 'invalid_request' }]);
+    }
+    assert.equal(call({ token: 'other', enabled: '1' }, options)[0], 403);
+    assert.equal(call({ token, enabled: '1' }, { ...options, context: { authuser: 'operator' }, noParse: true })[0], 403);
+    assert.equal(call({ token, enabled: '1' }, { ...options, env: { REQUEST_METHOD: 'GET' }, noParse: true })[0], 405);
+    assert.deepEqual(call({ token, enabled: '1' }, { ...options, failure: 'check_failed' }),
+        [502, { ok: false, error: 'check_failed' }]);
 });
 
 test('boot worker loads the routing compiler and retries until connected', () => {
@@ -348,7 +398,7 @@ test('LuCI exposes the read-only identity to settings and maps device errors', (
     const call = fixtures(t);
     const hwid = 'ab'.repeat(16);
     assert.deepEqual(call({ token }, { method: 'settings', hwid }),
-        [200, { ok: true, editable: true, networks: [], hwid }]);
+        [200, { ok: true, editable: true, networks: [], hwid, visionUdp443: false }]);
     const url = 'https://outside.example.test/fixture';
     assert.equal(call({ token, hwid }, { method: 'settings' })[0], 400);
     assert.equal(call({ token, url, hwid }, { method: 'subscription' })[0], 400);
@@ -364,7 +414,7 @@ test('Settings actions require LuCI admin, CSRF and a bounded structured form', 
         assert.equal(call({ token }, { method, context: { authuser: 'operator' }, noParse: true })[0], 403);
         assert.equal(call({ token: 'bad' }, { method })[0], 403);
     }
-    const response = [200, { ok: true, editable: true, networks: [] }];
+    const response = [200, { ok: true, editable: true, networks: [], visionUdp443: false }];
     assert.deepEqual(call({ token }, { method: 'settings' }), response);
     assert.deepEqual(call({ token, interface: 'br-lan', sources: '192.168.1.7\n192.168.1.8' },
         { method: 'save_capture' }), response);

@@ -90,4 +90,7 @@ assert(#stdout == 0 and #stderr == 1 and stderr[1] == "VPN Routing subscription 
 stdout, stderr = run({ "once" }, { { err = secret } }, {}, 1)
 assert(#stdout == 0 and #stderr == 1 and stderr[1] == "VPN Routing subscription refresh (failed).\n")
 
+stdout, stderr = run({}, { { err = "memory_pressure" } }, { 30, 600 - duration })
+assert(#stdout == 0 and #stderr == 1 and stderr[1] == "VPN Routing subscription refresh (deferred for memory pressure).\n")
+
 print("refresh timer tests passed")

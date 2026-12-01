@@ -363,6 +363,23 @@
 	border-block-start: 1px solid var(--vpn-routing-border);
 }
 
+.vpn-routing-preview .vpn-routing-toggle-option {
+	display: flex;
+	min-height: 44px;
+	align-items: center;
+	gap: 8px;
+	color: var(--vpn-routing-text);
+	cursor: pointer;
+}
+
+.vpn-routing-preview .vpn-routing-toggle-option input {
+	flex: none;
+	width: 1.1rem;
+	height: 1.1rem;
+	margin: 0;
+	accent-color: var(--vpn-routing-flow);
+}
+
 .vpn-routing-preview .vpn-routing-actions {
 	display: flex;
 	flex-wrap: wrap;

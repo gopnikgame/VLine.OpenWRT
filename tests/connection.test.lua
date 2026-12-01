@@ -7,6 +7,7 @@ local cache = runtime .. "/subscription.json"
 local refresh_cache = runtime .. "/subscription-refresh.json"
 local device_path = "/etc/vpn-routing-hwid"
 local locked, fail_settings_write, fail_settings_sync = false, false, false
+local memory_pressure = false
 local function put(path, value)
     files[path] = json.encode(json.object(value))
 end
@@ -23,7 +24,7 @@ local platform = {
     read = function(path) return files[path] end,
     write = function(path, value, durable)
         if path == device_path then assert(durable and not files[path]) end
-        if path == settings then assert(durable and #value <= 32 * 1024) end
+        if path == settings then assert(durable and #value <= 64 * 1024) end
         if path == settings and fail_settings_write then
             assert(durable)
             return nil
@@ -51,6 +52,7 @@ local platform = {
     end,
     with_workspace = function(callback) return callback(runtime .. "/job") end,
     uptime = function() return clock end,
+    xray_check_allowed = function() return not (memory_pressure and files[marker]) end,
     random_hex = function() sequence = sequence + 1; return string.format("%032x", sequence) end,
 }
 local fixture_host = "sub.example.invalid"
@@ -92,7 +94,10 @@ local guarded, fail_guard_stop = false, false
 local probe_code, fail_capture, fail_cleanup = 204, false, false
 local fail_routing_check, staged_routes, applied_routes = false, nil, nil
 local staged_link, reject_staged_link
+local vision_link, staged_flow, rejected_flow
+local active_response, rejected_links, require_single_xray, reserve_probes
 local preprobe_code = 204
+local preprobe_error
 local route_config = json.object({ domainStrategy = "IPIfNonMatch", rules = json.array({
     json.object({ outboundTag = "direct", domain = json.array({ "full:local.test" }) }),
 }) })
@@ -119,13 +124,27 @@ local guard = {
     end,
 }
 local probe = {
-    outbound = function(_, link) return json.object({ tag = "proxy", link = link }) end,
-    head = function()
+    outbound = function(_, link, vision_udp443)
+        local adjustable = link == vision_link
+        local flow = adjustable and (vision_udp443 and "xtls-rprx-vision-udp443" or "xtls-rprx-vision") or nil
+        return json.object({ tag = "proxy", link = link, flow = flow }), nil, adjustable
+    end,
+    head = function(_, _, _, url)
+        if captured and active_response then
+            assert(guarded and running)
+            return { result = "response", httpCode = active_response(url) }
+        end
         assert(running and not captured, "health check must precede capture")
         step("head")
-        return { result = "response", httpCode = staged_link == reject_staged_link and 503 or probe_code, elapsedMs = 27 }
+        local unavailable = staged_link == reject_staged_link or (rejected_links and rejected_links[staged_link])
+            or (rejected_flow and staged_flow == rejected_flow)
+        return { result = "response", httpCode = unavailable and 503 or probe_code, elapsedMs = 27 }
     end,
-    check = function() return { result = "response", httpCode = preprobe_code, elapsedMs = 27 } end,
+    check = function()
+        if reserve_probes then reserve_probes = reserve_probes + 1 end
+        if preprobe_error then return nil, preprobe_error end
+        return { result = "response", httpCode = preprobe_code, elapsedMs = 27 }
+    end,
 }
 local capture_runtime = dofile("luci/runtime/capture.lua")(json, {
     runtime_dir = runtime, dependency = function(name) return "/usr/bin/" .. name end,
@@ -165,8 +184,13 @@ local service = {
         return json.equal(applied_routes, routes)
     end,
     can_start = function() return not running end,
+    health_password = function(port)
+        assert(port == 30000 and running and captured and guarded)
+        return "synthetic"
+    end,
     stage = function(_, outbound, routes)
-        staged_link, staged_routes = outbound.link, routes
+        if require_single_xray then assert(not running and guarded, "failover trial must own the only Xray") end
+        staged_link, staged_routes, staged_flow = outbound.link, routes, outbound.flow
         return { bytes = "{}", health_port = 30000, password = "synthetic" }
     end,
     validate_routing = function(_, routes)
@@ -585,6 +609,13 @@ old_operation.stopping = false
 put(marker, old_operation)
 assert(#order == 0 and files[settings] == previous_bytes and guarded and running and captured)
 
+preprobe_error = "memory_pressure"
+local previous_marker = files[marker]
+rejected("connect", handoff, "memory_pressure")
+assert(#order == 0 and files[settings] == previous_bytes and files[marker] == previous_marker)
+assert(guarded and running and captured)
+preprobe_error = nil
+
 preprobe_code = 503
 rejected("connect", handoff, "check_failed")
 assert(#order == 0 and files[settings] == previous_bytes and guarded and running and captured)
@@ -621,7 +652,7 @@ assert(handle("status", {}).state == "connected" and guarded and captured)
 assert(handle("disconnect", {}).state == "disconnected")
 assert(handle("remove_subscription", {}).hasSubscription == false)
 
--- The reserve and last good MYSUB survive independent writes and a cold boot.
+-- The reserve and last good subscription survive independent writes and a cold boot.
 do
     local backup_link = "vless://12345678-1234-4234-8234-1234567890ab@backup.example.invalid:443"
         .. "?type=tcp&security=reality&flow=xtls-rprx-vision&sni=front.example.invalid"
@@ -735,6 +766,202 @@ do
     assert(not result.reserve and result.state == "connected" and result.hasSavedSubscription)
     assert(handle("disconnect", {}).hasSavedSubscription)
     assert(not handle("remove_subscription", {}).hasSubscription and not files[settings])
+end
+
+do
+    local health = runtime .. "/failover-health.json"
+    local list = assert(handle("subscription", { url = fixture_url }))
+    local primary, reserve = list.servers[1].id, list.servers[2].id
+    local params = { enabled = "1", autoReturn = "0", snapshot = list.snapshot, servers = primary .. " " .. reserve }
+    rejected("save_failover", params, "failover_unavailable")
+    assert(handle("connect", { snapshot = list.snapshot, server = primary }).serverId == primary)
+    rejected("save_failover", { enabled = "1", autoReturn = "0", servers = params.servers, snapshot = "old" }, "stale_snapshot")
+    rejected("save_failover", { enabled = "1", autoReturn = "0", servers = primary .. " " .. primary,
+        snapshot = list.snapshot }, "failover_invalid")
+    local plan = assert(handle("save_failover", params)).failover
+    assert(plan.enabled and plan.state == "monitoring" and plan.servers[1].id == primary and not plan.servers[2].link)
+    rejected("save_failover", { enabled = "0" }, "stale_snapshot")
+    local policy_before = files[policy]
+    local function tick()
+        clock = clock + 30
+        local result, err = handle("failover_tick", {})
+        assert(result, err)
+        return result
+    end
+    order = {}
+    active_response = function(url) return url:find("cloudflare", 1, true) and 204 or 503 end
+    for i = 1, 3 do assert(tick().state == "monitoring") end
+    assert(#order == 0 and not get(health).failures)
+    active_response = function() return 503 end
+    require_single_xray, memory_pressure = true, true
+    assert(tick().state == "monitoring" and tick().state == "monitoring" and #order == 0)
+    local stale_health = get(health)
+    stale_health.healthPort = 30001
+    put(health, stale_health)
+    assert(tick().state == "monitoring" and json.integer(get(health).failures) == 1)
+    assert(tick().state == "monitoring" and #order == 0)
+    local switched = tick()
+    assert(switched.state == "standby" and switched.transition == "failure")
+    assert(order[1] == "capture_stop" and order[2] == "xray_stop" and order[3] == "xray_start")
+    assert(guarded and captured and get(settings).serverId == reserve and files[policy] == policy_before)
+    local status = assert(handle("status", {}))
+    assert(status.serverId == reserve and status.failover.reason == "failure")
+    assert(status.failover.servers[1].id == primary)
+
+    require_single_xray, active_response, memory_pressure = false, nil, false
+    reboot()
+    files[health] = nil
+    assert(handle("arm_guard", {}).state == "restoring" and guarded)
+    assert(handle("restore", {}).serverId == reserve and staged_link == second_link)
+    active_response = function() return 204 end
+    reserve_probes = 0
+    for i = 1, 3 do assert(tick().state == "standby") end
+    assert(reserve_probes == 0)
+
+    assert(handle("refresh_subscription", {}).state == "updated")
+    status = assert(handle("status", {}))
+    plan = status.failover
+    assert(plan.servers[1].name == "Тестовый узел" and plan.servers[2].id == reserve)
+    plan = assert(handle("save_failover", { enabled = "1", autoReturn = "1", snapshot = status.subscription.snapshot,
+        revision = plan.revision, servers = plan.servers[1].id .. " " .. plan.servers[2].id })).failover
+    primary = plan.servers[1].id
+    memory_pressure = true
+    assert(tick().state == "standby" and reserve_probes == 0)
+    memory_pressure = false
+    assert(tick().state == "standby" and tick().state == "standby" and reserve_probes == 2)
+    preprobe_code = 503
+    assert(tick().state == "standby" and not get(health).recoveries)
+    preprobe_code = 204
+    assert(tick().state == "standby" and tick().state == "standby" and tick().transition == "return")
+    assert(get(settings).serverId == primary and guarded and running)
+
+    active_response = function() return 503 end
+    rejected_links, require_single_xray = { [fixture_link] = true, [second_link] = true }, true
+    assert(tick().state == "monitoring" and tick().state == "monitoring" and tick().state == "unavailable")
+    assert(guarded and not running and not captured and not files[marker] and get(settings).resume)
+    status = assert(handle("status", {}))
+    assert(status.state == "degraded" and status.failover.state == "unavailable")
+    rejected_links[second_link] = nil
+    assert(tick().transition == "failure" and get(settings).serverId == reserve and guarded and captured)
+    assert(handle("disconnect", {}).state == "disconnected" and tick().state == "idle")
+    assert(not guarded and not running and not captured and not get(settings).resume)
+    assert(handle("remove_subscription", {}).failover == nil and not files[settings])
+    require_single_xray, active_response, rejected_links, reserve_probes = false, nil, nil, nil
+
+    local original_link = "vless://first@primary.example.invalid:443#Primary"
+    local changed_link = "vless://second@primary.example.invalid:443#Primary"
+    refresh_fixture = {
+        { name = "Primary", link = original_link }, { name = "Backup", link = second_link },
+    }
+    list = assert(handle("subscription", { url = fixture_url }))
+    primary, reserve = list.servers[1].id, list.servers[2].id
+    assert(handle("connect", { snapshot = list.snapshot, server = primary }))
+    assert(handle("save_failover", { enabled = "1", autoReturn = "0", snapshot = list.snapshot,
+        servers = primary .. " " .. reserve }))
+    refresh_fixture[1].link = changed_link
+    list = assert(handle("subscription", { url = fixture_url }))
+    assert(list.servers[1].id == primary and get(settings).link == original_link)
+    assert(get(settings).failover.servers[1].link == changed_link)
+    assert(handle("status", {}).failover.state == "monitoring")
+    assert(handle("refresh_subscription", {}).state == "reconnected" and staged_link == changed_link)
+    local rotated_backup = "vless://other@backup.example.invalid:443#Backup"
+    refresh_fixture[1].link = original_link
+    preprobe_code = 503
+    rejected("refresh_subscription", {}, "check_failed")
+    assert(staged_link == changed_link and get(settings).failover.servers[1].link == original_link)
+    preprobe_code = 204
+    refresh_fixture[2] = nil
+    assert(handle("refresh_subscription", {}).state == "reconnected")
+    assert(not handle("status", {}).failover.servers[2].available)
+    refresh_fixture[2] = { name = "New backup", link = rotated_backup }
+    list = assert(handle("subscription", { url = fixture_url }))
+    plan = assert(handle("status", {})).failover
+    assert(handle("save_failover", { enabled = "1", autoReturn = "0", snapshot = list.snapshot,
+        revision = plan.revision, servers = list.servers[1].id .. " " .. list.servers[2].id }))
+    local rollback = config .. "/routing-update.json"
+    put(rollback, { policy = get(policy), settings = get(settings) })
+    local pending_operation = get(marker)
+    pending_operation.stopping = true
+    put(marker, pending_operation)
+    require_single_xray, reject_staged_link = true, original_link
+    assert(tick().state == "monitoring" and guarded and not running and not files[rollback])
+    assert(tick().state == "monitoring" and tick().transition == "failure")
+    assert(staged_link == rotated_backup and guarded and captured and running)
+    require_single_xray, reject_staged_link = false, nil
+    refresh_fixture, active_response = nil, nil
+    assert(handle("disconnect", {}).state == "disconnected")
+    assert(not handle("remove_subscription", {}).hasSubscription)
+
+    local manual_link = "vless://12345678-1234-4234-8234-1234567890ab@backup.example.invalid:443"
+        .. "?type=tcp&security=reality&flow=xtls-rprx-vision&sni=front.example.invalid"
+        .. "&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=01234567"
+    list = assert(handle("subscription", { url = fixture_url }))
+    primary = list.servers[1].id
+    assert(handle("connect", { snapshot = list.snapshot, server = primary }))
+    local manual_reserve = assert(handle("save_reserve", { name = "Ручной резерв", link = manual_link })).reserve
+    plan = assert(handle("save_failover", { enabled = "1", autoReturn = "0", snapshot = list.snapshot,
+        servers = primary .. " " .. manual_reserve.id })).failover
+    assert(not get(settings).failover.servers[2].link)
+    active_response, require_single_xray = function() return 503 end, true
+    assert(tick().state == "monitoring" and tick().state == "monitoring" and tick().transition == "failure")
+    assert(staged_link == manual_link and handle("status", {}).activeSource == "reserve")
+    require_single_xray, active_response = false, nil
+    assert(handle("save_failover", { enabled = "0", revision = plan.revision }).failover.enabled == false)
+    assert(tick().state == "idle" and guarded and captured)
+    assert(handle("remove_subscription", {}).failover == nil and not get(settings).url and get(settings).resume)
+    assert(handle("disconnect", {}).state == "disconnected")
+    assert(not handle("remove_reserve", { snapshot = manual_reserve.snapshot }).reserve)
+end
+
+do
+    assert(handle("settings", {}).visionUdp443 == false)
+    rejected("save_quic", { enabled = "yes" }, "invalid_request")
+    vision_link = fixture_link
+    local list = assert(handle("subscription", { url = fixture_url }))
+    local primary, reserve = list.servers[1].id, list.servers[2].id
+    assert(handle("connect", { snapshot = list.snapshot, server = primary }))
+    assert(staged_flow == "xtls-rprx-vision" and guarded)
+
+    order = {}
+    assert(handle("save_quic", { enabled = "1" }).visionUdp443)
+    assert(staged_flow == "xtls-rprx-vision-udp443" and get(marker).visionUdp443 == true)
+    assert(handle("status", {}).serverId == primary and get(settings).link == fixture_link)
+    assert(table.concat(order, ",") == "capture_stop,xray_stop,xray_start,head,capture_start" and guarded)
+    order = {}
+    assert(handle("save_quic", { enabled = "1" }).visionUdp443 and #order == 0)
+
+    preprobe_error = "memory_pressure"
+    rejected("save_quic", { enabled = "0" }, "memory_pressure")
+    preprobe_error = nil
+    assert(handle("settings", {}).visionUdp443 and not files[config .. "/routing-update.json"])
+    assert(staged_flow == "xtls-rprx-vision-udp443" and #order == 0 and captured and guarded)
+
+    rejected_flow = "xtls-rprx-vision"
+    rejected("save_quic", { enabled = "0" }, "check_failed")
+    rejected_flow = nil
+    assert(handle("settings", {}).visionUdp443 and not files[config .. "/routing-update.json"])
+    assert(staged_flow == "xtls-rprx-vision-udp443" and captured and guarded)
+    assert(not table.concat(order, ","):find("guard_stop", 1, true))
+
+    -- The journal carries the applied option even when the selected link and routing rules are unchanged.
+    local interrupted_policy = get(policy)
+    interrupted_policy.visionUdp443 = nil
+    put(config .. "/routing-update.json", { policy = interrupted_policy, settings = get(settings) })
+    assert(handle("status", {}).state == "connected")
+    assert(staged_flow == "xtls-rprx-vision" and not handle("settings", {}).visionUdp443 and guarded)
+
+    assert(handle("save_quic", { enabled = "1" }).visionUdp443)
+    reboot()
+    assert(handle("restore", {}).serverId == primary and staged_flow == "xtls-rprx-vision-udp443")
+    list = assert(handle("subscription", { url = fixture_url }))
+    reserve = list.servers[2].id
+    assert(handle("connect", { snapshot = list.snapshot, server = reserve, activeServer = primary }))
+    order = {}
+    assert(handle("save_quic", { enabled = "0" }).visionUdp443 == false)
+    assert(#order == 0 and handle("status", {}).serverId == reserve and guarded)
+    assert(handle("disconnect", {}).state == "disconnected")
+    assert(not handle("remove_subscription", {}).hasSubscription)
+    vision_link = nil
 end
 
 files[device_path] = "invalid\n"

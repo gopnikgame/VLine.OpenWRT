@@ -100,7 +100,7 @@ test "$app_kib" -gt 0 && test "$app_kib" -le 4096 || fail 'Некорректн�
 stage_file app.ipk 2097152
 check_hash "$work/app.ipk" "$(value app_sha)" ||
     fail 'Контрольная сумма пакета LuCI не совпала.'
-runtime_version=26.10.31-1
+runtime_version=26.11.9-1
 dnsproxy_min=0.75.0
 case "$mode" in
     bundled)
@@ -222,14 +222,19 @@ if [ "$mode" = reuse ]; then
         test ! -L /usr/libexec/vpn-routing/deps ||
         fail 'Режим повторного использования требует штатных путей без пассивного пакета.'
     check_runtime || fail 'Установленные Xray или скрипты TPROXY отличаются от закреплённых версий.'
-elif [ -n "$runtime_old" ]; then
-    test "$runtime_old" = "$runtime_version" && check_runtime ||
+elif [ "$runtime_old" = "$runtime_version" ]; then
+    check_runtime ||
         fail 'Версия или файлы установленного пассивного пакета отличаются от комплекта.'
 else
-    for path in "$bins" "$assets"; do
-        test ! -e "$path" && test ! -L "$path" ||
-            fail 'Каталог пассивного пакета уже занят файлами вне opkg.'
-    done
+    if [ -n "$runtime_old" ]; then
+        opkg_run compare-versions "$runtime_old" '<' "$runtime_version" ||
+            fail 'Откат на более старый пакет Xray требует отдельной операции.'
+    else
+        for path in "$bins" "$assets"; do
+            test ! -e "$path" && test ! -L "$path" ||
+                fail 'Каталог пассивного пакета уже занят файлами вне opkg.'
+        done
+    fi
     set -- "$@" "$work/runtime.ipk"
     need_kib=$((need_kib + runtime_kib))
 fi
@@ -346,9 +351,15 @@ if [ "$#" -gt 0 ]; then
             planned[$2]=ver
             next
         }
-        $1=="Upgrading" && NF==8 && $2=="luci-app-vpn-routing" &&
+        $1=="Upgrading" && NF==8 &&
+            ($2=="luci-app-vpn-routing" || (mode=="bundled" && $2=="vpn-routing-runtime")) &&
             $3=="on" && $4=="root" && $5=="from" && $6==prior[$2] &&
-            $7=="to" && $8==app "..." { planned[$2]=app; next }
+            $7=="to" {
+            ver=($2=="luci-app-vpn-routing" ? app : runtime)
+            if ($8!=ver "...") bad=1
+            planned[$2]=ver
+            next
+        }
         $1=="Configuring" && NF==2 && $2 ~ /\.$/ {
             config[substr($2,1,length($2)-1)]=1; next
         }
@@ -422,11 +433,17 @@ if opkg_run compare-versions "$app_version" '>=' 0.3.6-1; then
     /etc/init.d/vpn-routing-subscription enabled
     /etc/init.d/vpn-routing-subscription running
 fi
+if opkg_run compare-versions "$app_version" '>=' 0.3.15-1; then
+    test -x /etc/init.d/vpn-routing-failover
+    test -s /usr/lib/vpn-routing/failover.lua
+    /etc/init.d/vpn-routing-failover enabled
+    /etc/init.d/vpn-routing-failover running
+fi
 test -s /usr/share/luci/menu.d/luci-app-vpn-routing.json
 test -x /usr/bin/timeout
 /usr/bin/timeout -k 1s 2s /bin/true
 "$bins/xray" version > "$work/xray.version"
-grep -Eq '^Xray 26\.10\.31( |$)' "$work/xray.version"
+test "$(awk 'NR==1 && $1=="Xray" {print $2}' "$work/xray.version")" = "${runtime_version%-*}"
 table=vpn_install_probe_$$
 nft -c -f - > "$work/nft.check" <<EOF
 add table inet $table

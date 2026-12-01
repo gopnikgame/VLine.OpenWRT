@@ -35,8 +35,10 @@ function text(tag, className, value, attributes) {
 }
 
 function setStatus(node, state, message) {
-	node.dataset.state = state;
-	node.textContent = message;
+	if (node.dataset.state !== state)
+		node.dataset.state = state;
+	if (node.textContent !== message)
+		node.textContent = message;
 }
 
 function field(name, label, options) {
@@ -90,6 +92,186 @@ function subscriptionUrl(value) {
 	}
 }
 
+function readFailover(value) {
+	if (value === undefined)
+		return null;
+	if (!value || !validServerId(value.revision) || typeof value.enabled !== 'boolean' ||
+	    typeof value.autoReturn !== 'boolean' || !Array.isArray(value.servers) ||
+	    value.servers.length < 2 || value.servers.length > 4 ||
+	    !['idle', 'monitoring', 'standby', 'unavailable', 'paused'].includes(value.state))
+		throw new Error('invalid failover settings');
+	const ids = new Set();
+	for (const server of value.servers) {
+		if (!server || !validServerId(server.id) || !validServerName(server.name) ||
+		    typeof server.available !== 'boolean' || ids.has(server.id))
+			throw new Error('invalid failover server');
+		ids.add(server.id);
+	}
+	return value;
+}
+
+function failoverPanel(save) {
+	const title = PREFIX + 'failover-title';
+	const help = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'failover-help' });
+	const status = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'failover-status', role: 'status', 'aria-atomic': 'true' });
+	const state = text('span', 'vpn-routing-hint', '');
+	const primary = 'Основной сервер';
+	const fields = [primary, 'Первый резерв', 'Второй резерв', 'Третий резерв'].map((label, index) => {
+		const id = PREFIX + 'failover-server-' + index;
+		const select = E('select', { id, class: 'vpn-routing-field vpn-routing-server-select',
+			'aria-describedby': help.id + ' ' + status.id });
+		if (index < 2)
+			select.required = true;
+		return { select, node: E('div', { class: 'vpn-routing-form-field' }, [
+			text('label', 'vpn-routing-label', label, { for: id }), select,
+		]) };
+	});
+	const autoReturn = E('input', { type: 'checkbox', id: PREFIX + 'failover-return' });
+	const apply = text('button', 'vpn-routing-button vpn-routing-primary', 'Включить авторезерв', { type: 'submit' });
+	const disable = text('button', 'vpn-routing-button', 'Выключить авторезерв', { type: 'button', hidden: '' });
+	const reset = text('button', 'vpn-routing-button', 'Сбросить правки', { type: 'button', hidden: '' });
+	const form = E('form', { class: 'vpn-routing-advanced-body', novalidate: '', 'aria-labelledby': title }, [
+		help, ...fields.map(field => field.node),
+		E('label', { class: 'vpn-routing-toggle-option' }, [
+			autoReturn, text('span', '', 'Возвращаться на основной сервер'),
+		]),
+		E('div', { class: 'vpn-routing-actions' }, [apply, disable, reset]), status,
+	]);
+	const node = E('details', { class: 'vpn-routing-advanced', hidden: '' }, [
+		E('summary', { id: title }, [document.createTextNode('Авторезерв'), state]), form,
+	]);
+	const selected = () => fields.map(({ select }) => select.value || '');
+	let settings = null;
+	let catalog = new Map();
+	let snapshot;
+	let draftRevision;
+	let dirty = false;
+	let ready = false;
+	let savedSubscription = false;
+	let busy = false;
+
+	function renderChoices(values) {
+		for (const [index, { select }] of fields.entries()) {
+			const id = values[index] || '';
+			const options = [E('option', { value: '' }, index < 2 ? 'Выберите сервер' : 'Без резерва')];
+			for (const [key, server] of catalog)
+				options.push(E('option', { value: key }, server.name));
+			if (id && !catalog.has(id)) {
+				const name = settings?.servers.find(server => server.id === id)?.name || 'Сервер';
+				options.push(E('option', { value: id, disabled: '' }, name + ' · отсутствует в списке'));
+			}
+			select.replaceChildren(...options);
+			select.value = id;
+		}
+	}
+
+	function updateActions() {
+		const enabled = settings?.enabled === true;
+		const changed = dirty && draftRevision !== settings?.revision;
+		const locked = busy || !ready;
+		const canChoose = catalog.size >= 2 && Boolean(snapshot);
+		node.hidden = !settings && catalog.size < 2;
+		state.textContent = enabled ? ' · включён' : '';
+		help.textContent = changed ? 'Настройки изменились. Сбросьте правки, чтобы загрузить сохранённый список.'
+			: !canChoose ? 'Загрузите подписку или добавьте ручной резерв, чтобы получить два сервера.'
+			: !savedSubscription ? 'Сначала подключитесь через подписку, чтобы сохранить её на роутере.'
+			: 'При сбое VPN Routing проверяет резервные серверы по порядку.';
+		for (const { select } of fields)
+			select.disabled = locked;
+		autoReturn.disabled = locked;
+		apply.disabled = locked || changed || !canChoose || !savedSubscription;
+		apply.textContent = enabled ? 'Сохранить авторезерв' : 'Включить авторезерв';
+		disable.hidden = !enabled;
+		disable.disabled = locked;
+		reset.hidden = !dirty;
+		reset.disabled = locked;
+	}
+
+	function loadSettings() {
+		dirty = false;
+		draftRevision = settings?.revision;
+		autoReturn.checked = settings?.autoReturn === true;
+		for (const { select } of fields)
+			select.removeAttribute('aria-invalid');
+		renderChoices(settings?.servers.map(server => server.id) || []);
+		updateActions();
+	}
+
+	form.addEventListener('change', () => {
+		dirty = true;
+		for (const { select } of fields)
+			select.removeAttribute('aria-invalid');
+		setStatus(status, 'idle', '');
+		updateActions();
+	});
+	form.addEventListener('submit', event => {
+		event.preventDefault();
+		if (apply.disabled)
+			return;
+		const ids = selected();
+		const seen = new Set();
+		for (const [index, id] of ids.entries()) {
+			let error;
+			if (!id && index < 2)
+				error = 'Выберите основной сервер и первый резерв.';
+			else if (id && !catalog.has(id))
+				error = 'Выберите сервер из текущего списка.';
+			else if (id && seen.has(id))
+				error = 'Выберите разные серверы.';
+			if (error) {
+				const { select } = fields[index];
+				select.setAttribute('aria-invalid', 'true');
+				setStatus(status, 'error', error);
+				select.focus();
+				return;
+			}
+			if (id)
+				seen.add(id);
+		}
+		save({
+			enabled: '1', autoReturn: autoReturn.checked ? '1' : '0', servers: ids.filter(Boolean).join(' '),
+			snapshot, ...(draftRevision ? { revision: draftRevision } : {}),
+		});
+	});
+	disable.addEventListener('click', () => {
+		if (!disable.disabled && settings?.enabled)
+			save({ enabled: '0', revision: settings.revision });
+	});
+	reset.addEventListener('click', () => {
+		loadSettings();
+		setStatus(status, 'idle', '');
+		fields[0].select.focus();
+	});
+
+	return {
+		node, status,
+		setCatalog(servers, listSnapshot) {
+			const values = selected();
+			catalog = servers;
+			snapshot = listSnapshot;
+			renderChoices(values);
+			updateActions();
+		},
+		setSettings(plan, committed) {
+			const revisionChanged = settings?.revision !== plan?.revision;
+			settings = plan;
+			if (committed || (!dirty && revisionChanged))
+				loadSettings();
+			else
+				updateActions();
+		},
+		setAvailability(confirmed, working, hasSavedSubscription) {
+			ready = confirmed;
+			busy = working;
+			savedSubscription = hasSavedSubscription;
+			updateActions();
+		},
+		get editing() {
+			return fields.some(({ select }) => document.activeElement === select);
+		},
+	};
+}
+
 function connectionPanel() {
 	const subscriptionHelp = 'Вставьте HTTPS-ссылку на подписку VLESS или Hysteria2. После сохранения она обновляется каждые 6 часов.';
 	const url = field('subscription-url', 'Ссылка подписки', {
@@ -130,6 +312,7 @@ function connectionPanel() {
 	const reserveEditor = E('details', { class: 'vpn-routing-advanced' }, [
 		text('summary', '', 'Резерв VLESS', { id: PREFIX + 'reserve-title' }), reserveForm,
 	]);
+	const failover = failoverPanel(values => requestConnection('save_failover', values));
 	const checkAll = text('button', 'vpn-routing-button', 'Проверить все', {
 		id: PREFIX + 'check-all', type: 'button', title: 'Проверить каждый сервер через HTTP HEAD',
 	});
@@ -166,6 +349,7 @@ function connectionPanel() {
 		id: PREFIX + 'connection-status', role: 'status', 'aria-atomic': 'true', 'data-state': 'busy',
 	});
 	const serverName = text('p', 'vpn-routing-connection-name', '', { hidden: '' });
+	const failoverStatus = text('p', 'vpn-routing-hint', '', { role: 'status', 'aria-atomic': 'true', hidden: '' });
 	const notice = text('p', 'vpn-routing-hint', '', { role: 'status', hidden: '' });
 	const refresh = text('button', 'vpn-routing-button', 'Обновить', { type: 'button', 'aria-label': 'Обновить статус подключения' });
 	const form = E('form', { class: 'vpn-routing-connection-form', novalidate: '', 'aria-labelledby': PREFIX + 'subscription-title' }, [
@@ -174,13 +358,13 @@ function connectionPanel() {
 	]);
 	const sources = E('section', { class: 'vpn-routing-pane', 'aria-label': 'Источники подключения' }, [
 		form, reserveEditor, controls,
-		E('div', { class: 'vpn-routing-actions' }, [connect, check]), connectHelp, notice,
+		E('div', { class: 'vpn-routing-actions' }, [connect, check]), connectHelp, failover.node, notice,
 	]);
 	const result = E('section', { class: 'vpn-routing-pane vpn-routing-result', 'aria-labelledby': PREFIX + 'connection-title' }, [
 		E('div', { class: 'vpn-routing-section-heading' }, [
 			text('h2', '', 'Статус подключения', { id: PREFIX + 'connection-title' }), refresh,
 		]),
-		status, serverName,
+		status, serverName, failoverStatus,
 	]);
 	const node = E('div', { class: 'vpn-routing-workbench' }, [sources, result]);
 
@@ -189,6 +373,7 @@ function connectionPanel() {
 	let active = '';
 	let refreshPending = false;
 	let refreshTimer;
+	let failoverTimer;
 	let restore = true;
 	let hasSubscription = false;
 	let loadedSubscription = false;
@@ -209,6 +394,8 @@ function connectionPanel() {
 		subscription_busy: 'Сначала отключите VPN Routing, чтобы изменить подписку.',
 		reserve_busy: 'Выберите сервер подписки или отключите VPN Routing, чтобы изменить резерв.',
 		invalid_reserve_name: 'Укажите короткое название без ссылок и ключей.',
+		failover_invalid: 'Проверьте основной сервер и порядок резервов.',
+		failover_unavailable: 'Подключитесь через сохранённую подписку и повторите настройку авторезерва.',
 		stale_snapshot: 'Список изменился. Обновите статус и повторите действие.',
 		connection_changed: 'Активное подключение изменилось. Уточните выбор и повторите.',
 		capture_not_configured: 'Выберите локальную сеть во вкладке «Настройки».',
@@ -222,6 +409,7 @@ function connectionPanel() {
 		invalid_server: 'Параметры выбранного сервера не поддерживаются.',
 		operation_pending: 'Операция ещё выполняется. Обновите статус через несколько секунд.',
 		check_failed: 'Сервер не прошёл контрольный HTTP HEAD.',
+		memory_pressure: 'Операция отложена. На роутере мало свободной памяти для проверки.',
 		rollback_failed: 'Подключение не удалось. Отключите VPN Routing для завершения отката.',
 		disconnect_failed: 'Отключение не подтверждено. Обновите статус и повторите.',
 		storage_error: 'Не удалось надёжно сохранить состояние VPN Routing на роутере.',
@@ -287,6 +475,7 @@ function connectionPanel() {
 		connect.textContent = running && !change ? 'Отключить' : 'Подключить';
 		connect.classList.toggle('vpn-routing-primary', !running || change);
 		refresh.disabled = busy;
+		failover.setAvailability(confirmed, busy, connection?.hasSavedSubscription === true);
 		connectHelp.textContent = change ? 'Выбранный сервер заменит текущий после проверки.'
 			: connection?.state === 'connected' ? 'Для смены сервера выберите другую строку.'
 			: running ? 'Кнопка «Отключить» отменит восстановление подключения.'
@@ -312,6 +501,18 @@ function connectionPanel() {
 		serverName.textContent = connected ? (connection.activeSource === 'reserve' ? 'Активный резерв — ' : 'Активный сервер — ') + connection.serverName
 			: degraded || restoring ? 'Последний сервер — ' + connection.serverName : '';
 		serverName.hidden = !serverName.textContent;
+		const plan = confirmed && connection.failover;
+		failoverStatus.hidden = !plan?.enabled;
+		if (plan?.enabled) {
+			const primary = plan.servers[0];
+			const main = 'Основной — ' + primary.name + (primary.available ? '.' : ' (отсутствует в списке).');
+			const detail = {
+				standby: ' Сейчас работает резервный сервер.',
+				unavailable: ' Серверы авторезерва недоступны.',
+				paused: ' Авторезерв ждёт подключения к серверу из списка.',
+			}[plan.state] || '';
+			setStatus(failoverStatus, plan.state, main + detail);
+		}
 	}
 
 	function updateProbe(id, state, label, detail) {
@@ -350,6 +551,7 @@ function connectionPanel() {
 			next.set(server.id, { input, node: row, result, badge, source, name: server.name, snapshot: server.snapshot });
 		}
 		rows = next;
+		failover.setCatalog(rows, subscriptionServers?.snapshot);
 		selected = rows.has(preferred) ? preferred : rows.has(fallback) ? fallback
 			: connection && connection.state !== 'disconnected' ? '' : rows.keys().next().value || '';
 		serverList.replaceChildren(...Array.from(rows.values(), row => row.node));
@@ -399,7 +601,7 @@ function connectionPanel() {
 			: data ? 'В подписке нет поддерживаемых серверов.' : '');
 	}
 
-	function setConnection(data, preferReserve) {
+	function setConnection(data, preferReserve, committedFailover) {
 		if (data.state !== 'disconnected' &&
 		    (!['connected', 'degraded', 'restoring'].includes(data.state) ||
 		     !validServerId(data.serverId) || !validServerName(data.serverName)))
@@ -408,6 +610,7 @@ function connectionPanel() {
 		if (saved && (!validServerId(saved.id) || !validServerId(saved.snapshot) || !validServerName(saved.name)
 		    || subscriptionServers?.servers.some(server => server.id === saved.id)))
 			throw new Error('invalid reserve');
+		data.failover = readFailover(data.failover);
 		if ((!selected || selected === connection?.serverId) && rows.has(data.serverId))
 			selected = data.serverId;
 		connection = data;
@@ -422,6 +625,7 @@ function connectionPanel() {
 			reserveLink.input.value = '';
 			renderServers(preferReserve ? reserve?.id : selected, data.serverId);
 		}
+		failover.setSettings(data.failover, committedFailover);
 		updateConnection();
 	}
 
@@ -434,6 +638,20 @@ function connectionPanel() {
 			else
 				requestConnection('status');
 		}, 4000);
+	}
+
+	function scheduleFailoverStatus() {
+		window.clearTimeout(failoverTimer);
+		if (!connection?.failover?.enabled || connection.state === 'disconnected')
+			return;
+		failoverTimer = window.setTimeout(() => {
+			if (!node.isConnected)
+				return;
+			if (active || scan || document.hidden || failover.editing)
+				scheduleFailoverStatus();
+			else
+				requestConnection('status', {}, true);
+		}, 15000);
 	}
 
 	function setProbe(id, data) {
@@ -486,18 +704,22 @@ function connectionPanel() {
 		remove_subscription: ['Удаляем подписку…', 'Не удалось подтвердить удаление подписки.', 10000],
 		save_reserve: ['Сохраняем резерв…', 'Не удалось подтвердить сохранение резерва.', 10000],
 		remove_reserve: ['Удаляем резерв…', 'Не удалось подтвердить удаление резерва.', 10000],
+		save_failover: ['Сохраняем авторезерв…', 'Не удалось подтвердить сохранение авторезерва.', 10000],
 		connect: ['Сохраняем и применяем настройки…', 'Подключение не подтверждено.', 60000],
 		disconnect: ['Отключаем…', 'Отключение не подтверждено.', 25000],
 		probe: ['Отправляем HTTP HEAD…', 'Не удалось выполнить проверку сервера.', 20000],
 	};
-	async function requestConnection(action, values = {}) {
+	async function requestConnection(action, values = {}, quiet = false) {
 		const probing = action === 'probe';
 		const reserveMutation = action === 'save_reserve' || action === 'remove_reserve';
+		const failoverMutation = action === 'save_failover';
 		if (active || (scan && !probing))
 			return false;
 		const [busy, failed, deadline] = actions[action];
-		const target = reserveMutation ? reserveStatus : action === 'subscription' ? listStatus : status;
-		const mutation = reserveMutation || action === 'connect' || action === 'disconnect' || action === 'remove_subscription';
+		const target = reserveMutation ? reserveStatus : failoverMutation ? failover.status
+			: action === 'subscription' ? listStatus : status;
+		const mutation = reserveMutation || failoverMutation || action === 'connect' || action === 'disconnect' || action === 'remove_subscription';
+		window.clearTimeout(failoverTimer);
 		if (action === 'status' || mutation)
 			window.clearTimeout(refreshTimer);
 		const controller = new AbortController();
@@ -509,7 +731,7 @@ function connectionPanel() {
 		let retryHost;
 		let failure = failed;
 		active = action;
-		if (action === 'status' || mutation) {
+		if (!quiet && (action === 'status' || mutation)) {
 			notice.hidden = true;
 			notice.textContent = '';
 		}
@@ -519,7 +741,7 @@ function connectionPanel() {
 			probeProgress.hidden = false;
 			if (!scan)
 				setStatus(probeProgress, 'busy', busy);
-		} else {
+		} else if (!quiet) {
 			setStatus(target, 'busy', action === 'connect' && values.activeServer ? 'Переключаем сервер…' : busy);
 		}
 		try {
@@ -546,7 +768,7 @@ function connectionPanel() {
 			}
 			if (!reply.ok || data?.ok !== true) {
 				reportedFailure = data?.ok === false && typeof data.error === 'string';
-				if (action === 'status' && data?.error === 'operation_pending')
+				if (!quiet && action === 'status' && data?.error === 'operation_pending')
 					refreshWhileRestoring();
 				if (probing && data?.error === 'stale_snapshot')
 					refreshPending = true;
@@ -580,11 +802,14 @@ function connectionPanel() {
 				    (action === 'disconnect' && data.state !== 'disconnected') ||
 				    (action === 'remove_subscription' && (data.hasSubscription !== false || data.subscription)) ||
 				    (action === 'save_reserve' && !data.reserve) ||
-				    (action === 'remove_reserve' && data.reserve))
+				    (action === 'remove_reserve' && data.reserve) ||
+				    (failoverMutation && data.failover?.enabled !== (values.enabled === '1')))
 					throw new Error(failed);
-				setConnection(data, action === 'save_reserve');
+				setConnection(data, action === 'save_reserve', failoverMutation);
 				if (reserveMutation)
 					setStatus(reserveStatus, 'ready', action === 'save_reserve' ? 'Резерв сохранён.' : 'Резерв удалён.');
+				if (failoverMutation)
+					setStatus(failover.status, 'ready', data.failover.enabled ? 'Авторезерв сохранён.' : 'Авторезерв выключен.');
 				if (action === 'connect' && rows.has(values.server))
 					updateProbe(values.server, 'ready', 'Доступен', 'Контрольный HTTP HEAD при подключении');
 				if (action === 'remove_subscription') {
@@ -592,7 +817,7 @@ function connectionPanel() {
 				} else if (action === 'status' && data.hasSubscription === false && loadedSubscription) {
 					clearSubscription();
 				}
-				if (data.state === 'restoring')
+				if (!quiet && data.state === 'restoring')
 					refreshWhileRestoring();
 				if (action === 'status' && data.subscription) {
 					const savedUrl = subscriptionUrl(data.subscription.url);
@@ -622,20 +847,21 @@ function connectionPanel() {
 			if (probing) {
 				updateProbe(values.server, 'idle', 'Не проверен', message);
 				setStatus(probeProgress, 'error', scan ? scan.progress + ' ' + message : message);
-			} else if (target === status) {
+			} else if (target === status && !quiet) {
 				confirmed = false;
 				updateConnection();
 				notice.hidden = false;
 				notice.textContent = message;
 				reconcile = mutation;
-			} else {
+			} else if (!quiet) {
 				setStatus(target, 'error', message);
-				reconcile = reserveMutation;
+				reconcile = reserveMutation || failoverMutation;
 			}
 		} finally {
 			window.clearTimeout(timeout);
 			active = '';
 			updateActions();
+			scheduleFailoverStatus();
 		}
 		if (retryHost)
 			return requestConnection('subscription', { url: values.url, confirmHost: retryHost });
@@ -643,7 +869,7 @@ function connectionPanel() {
 			refreshPending = false;
 			const message = notice.textContent;
 			await requestConnection('status');
-			if (reconcile && confirmed && !reserveMutation) {
+			if (reconcile && confirmed && !reserveMutation && !failoverMutation) {
 				if (action === 'remove_subscription' && connection.hasSubscription === false && !connection.subscription) {
 					finishRemoval();
 				} else if (action === 'connect' && !reportedFailure &&
@@ -833,6 +1059,7 @@ function readRoutingStatus(profile, status) {
 
 function readSettings(data) {
 	if (typeof data.editable !== 'boolean' || !Array.isArray(data.networks) || data.networks.length > 128 ||
+	    (data.visionUdp443 !== undefined && typeof data.visionUdp443 !== 'boolean') ||
 	    (data.routing != null && (!['happ', 'incy'].includes(data.routing.source) ||
 	     (data.routing.managedGeo !== undefined && data.routing.managedGeo !== true) ||
 	     (data.routing.fromSubscription !== undefined && data.routing.fromSubscription !== true) ||
@@ -1285,10 +1512,53 @@ function dnsPanel(request) {
 	};
 }
 
+function quicPanel(save) {
+	const heading = text('h2', '', 'QUIC через VPN', { id: PREFIX + 'quic-title' });
+	const help = text('p', 'vpn-routing-hint',
+		'Для IPv4-трафика через VLESS Vision. В выключенном положении действуют параметры профиля. Применение может кратко переподключить VPN.',
+		{ id: PREFIX + 'quic-help' });
+	const enabled = E('input', { id: PREFIX + 'quic-enabled', type: 'checkbox', 'aria-describedby': help.id });
+	const apply = text('button', 'vpn-routing-button vpn-routing-primary', 'Сохранить и применить', { type: 'submit' });
+	const feedback = text('p', 'vpn-routing-status', '', { role: 'status', 'aria-atomic': 'true', hidden: '' });
+	const node = E('form', { class: 'vpn-routing-pane vpn-routing-devices', 'aria-labelledby': heading.id }, [
+		heading,
+		E('label', { class: 'vpn-routing-toggle-option' }, [enabled, text('span', '', 'Разрешить UDP/443')]),
+		help, E('div', { class: 'vpn-routing-actions' }, [apply]), feedback,
+	]);
+	let saved = null;
+	let busy = false;
+	function sync() {
+		enabled.disabled = busy || saved === null;
+		apply.disabled = enabled.disabled || enabled.checked === saved;
+	}
+	enabled.addEventListener('change', () => {
+		feedback.hidden = true;
+		sync();
+	});
+	node.addEventListener('submit', event => {
+		event.preventDefault();
+		if (!apply.disabled)
+			save({ enabled: enabled.checked ? '1' : '0' });
+	});
+	sync();
+	return {
+		node, feedback,
+		update(value, working) {
+			const edited = saved !== null && enabled.checked !== saved;
+			saved = value;
+			busy = working;
+			if (!edited)
+				enabled.checked = saved === true;
+			sync();
+		},
+	};
+}
+
 function settingsPanel(refreshConnection) {
 	const identity = hwidPanel();
 	const capture = capturePanel(values => request('save_capture', values), () => request('settings'));
 	const overview = routingOverview(() => request('settings'));
+	const quic = quicPanel(values => request('save_quic', values));
 	const dns = dnsPanel(request);
 	const errors = new Map(Object.entries({
 		settings_busy: 'Отключите VPN Routing, чтобы сохранить настройки.',
@@ -1298,6 +1568,9 @@ function settingsPanel(refreshConnection) {
 		policy_invalid: 'LuCI не смог прочитать сохранённые настройки VPN Routing.',
 		dependency_missing: 'На роутере отсутствует один из компонентов VPN Routing.',
 		storage_error: 'LuCI не смог сохранить настройки. Повторите попытку.',
+		check_failed: 'Подключение не прошло проверку. Проверьте доступность сервера.',
+		memory_pressure: 'На роутере мало свободной памяти. Повторите применение позже.',
+		rollback_failed: 'Восстановление подключения пока не подтверждено. Проверьте статус.',
 		request_too_large: 'Сократите входные данные и повторите попытку.',
 		too_large: 'Сократите входные данные и повторите попытку.',
 		dns_invalid: 'Проверьте адрес DNS-сервера и IPv4 для первого запроса.',
@@ -1318,6 +1591,7 @@ function settingsPanel(refreshConnection) {
 		capture.setControls(settings?.editable === true && !busy, busy);
 		identity.update(settings?.hwid, busy);
 		overview.update(settings, busy);
+		quic.update(settings ? settings.visionUdp443 === true : null, busy);
 		dns.setBusy(busy);
 	}
 
@@ -1331,19 +1605,23 @@ function settingsPanel(refreshConnection) {
 		}
 		const reading = action === 'settings';
 		const isDns = DNS_ACTIONS.has(action);
+		const isQuic = action === 'save_quic';
 		const dnsMessages = {
 			dns_settings: ['Загружаем DNS…', 'Не удалось получить текущий DNS. Обновите данные.'],
 			check_dns: ['Проверяем текущий DNS…', 'Не удалось проверить DNS. Повторите запрос.'],
 			apply_dns: ['Проверяем и применяем DNS…', 'Не удалось подтвердить применение DNS. Обновите данные.'],
 		};
-		const target = isDns ? dns.feedback : capture.feedback;
+		const target = isDns ? dns.feedback : isQuic ? quic.feedback : capture.feedback;
 		const controller = new AbortController();
-		const timeout = window.setTimeout(() => controller.abort(), isDns ? 45000 : 10000);
-		let failure = isDns ? dnsMessages[action][1] : reading ? 'Не удалось загрузить настройки. Обновите список.'
+		const timeout = window.setTimeout(() => controller.abort(), isDns || isQuic ? 45000 : 10000);
+		let failure = isDns ? dnsMessages[action][1] : isQuic ? 'Не удалось подтвердить применение QUIC.'
+			: reading ? 'Не удалось загрузить настройки. Обновите список.'
 			: 'Не удалось подтвердить сохранение. Обновите настройки.';
 		let unknownDns = action === 'apply_dns';
+		busy = true;
 		target.hidden = false;
-		setStatus(target, 'busy', isDns ? dnsMessages[action][0] : reading ? 'Загружаем настройки…' : 'Сохраняем настройки…');
+		setStatus(target, 'busy', isDns ? dnsMessages[action][0] : isQuic ? 'Применяем настройку QUIC…'
+			: reading ? 'Загружаем настройки…' : 'Сохраняем настройки…');
 		updateControls();
 		try {
 			if (!L.env.token) {
@@ -1380,9 +1658,15 @@ function settingsPanel(refreshConnection) {
 						: 'DNS сохранён и применён.');
 				return;
 			}
-			settings = readSettings(data);
+			const effective = readSettings(data);
+			if (isQuic && effective.visionUdp443 !== (values.enabled === '1'))
+				throw new Error('unconfirmed QUIC setting');
+			settings = effective;
 			capture.update(settings, action === 'save_capture');
-			if (reading) {
+			if (isQuic) {
+				setStatus(target, 'ready', settings.visionUdp443 ? 'QUIC через VPN включён.' : 'Действуют параметры профиля.');
+				refreshConnection();
+			} else if (reading) {
 				const message = !settings.editable ? errors.get('settings_busy')
 					: !settings.networks.length ? 'Нет доступных интерфейсов LAN. Проверьте сеть и обновите список.'
 					: !settings.networks.some(item => item.device === (settings.capture?.interface || 'br-lan'))
@@ -1400,6 +1684,10 @@ function settingsPanel(refreshConnection) {
 				settings = null;
 			if (action === 'dns_settings' || unknownDns)
 				dns.update(null);
+			if (isQuic) {
+				refreshPending = true;
+				refreshConnection();
+			}
 			setStatus(target, 'error', error.name === 'AbortError' && !isDns
 				? 'LuCI не ответил вовремя. Обновите настройки.' : failure);
 		} finally {
@@ -1417,7 +1705,7 @@ function settingsPanel(refreshConnection) {
 	}
 
 	return {
-		node: E('div', { class: 'vpn-routing-settings' }, [overview.node, dns.node, capture.node, identity.node]),
+		node: E('div', { class: 'vpn-routing-settings' }, [overview.node, quic.node, dns.node, capture.node, identity.node]),
 		async refresh() {
 			await request('settings');
 			await request('dns_settings');

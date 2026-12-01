@@ -47,14 +47,18 @@ let snapshotVersion = 0;
 let connected = null;
 let capture = {mode:'all',interface:'br-lan'};
 let routing = null;
+let visionUdp443 = false;
+let failover;
+let failoverRevision = 0;
 const networks = [
   {device:'br-lan',label:'Домашняя сеть',clients:[{address:'192.168.1.50',name:'Ноутбук'},{address:'192.168.1.51',name:'Телефон'}]},
   {device:'br-guest',label:'Гостевая сеть',clients:[{address:'192.168.8.40',name:'Планшет'}]},
 ];
 function connection() {
   const hasSubscription = demoList !== null;
-  return connected ? {state:'connected',serverId:connected.id,serverName:connected.name,hasSubscription}
-    : {state:'disconnected',hasSubscription,canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
+  const plan = failover && {...failover,state:connected && failover.enabled ? 'monitoring' : 'idle'};
+  return connected ? {state:'connected',serverId:connected.id,serverName:connected.name,hasSubscription,failover:plan}
+    : {state:'disconnected',hasSubscription,failover:plan,canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
 }
 function settings() {
   const routingStatus = {state:connected ? routing ? 'applied' : 'default' : 'inactive'};
@@ -63,7 +67,7 @@ function settings() {
     for (const rule of demoRules) counts[rule.tag] += rule.values.length;
     Object.assign(routingStatus, {rules:demoRules,counts,domainStrategy:'IPIfNonMatch'});
   }
-  return jsonResponse({ok:true,editable:!connected,networks,capture,routing,routingStatus,hwid:'00000000000000000000000000000001'});
+  return jsonResponse({ok:true,editable:!connected,networks,capture,routing,routingStatus,visionUdp443,hwid:'00000000000000000000000000000001'});
 }
 globalThis.fetch = async (url, options) => {
   if (options?.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -77,6 +81,27 @@ globalThis.fetch = async (url, options) => {
   }
   if (action === 'settings')
     return settings();
+  if (action === 'save_quic') {
+    visionUdp443 = input.get('enabled') === '1';
+    return settings();
+  }
+  if (action === 'save_failover') {
+    if ((input.get('revision') || undefined) !== failover?.revision)
+      return jsonResponse({ok:false,error:'stale_snapshot'},409);
+    const revision = 'demo-plan-' + ++failoverRevision;
+    if (input.get('enabled') === '0' && failover) {
+      failover = {...failover,enabled:false,revision};
+    } else {
+      const ids = (input.get('servers') || '').split(' ');
+      const servers = ids.map(id => demoServers.find(server => server.id === id));
+      if (!demoList || input.get('snapshot') !== demoList.snapshot || servers.length < 2 || servers.length > 4 ||
+          new Set(ids).size !== ids.length || servers.some(server => !server))
+        return jsonResponse({ok:false,error:'failover_invalid'},422);
+      failover = {enabled:true,revision,autoReturn:input.get('autoReturn') === '1',
+        servers:servers.map(server => ({...server,available:true}))};
+    }
+    return jsonResponse({ok:true,...connection()});
+  }
   if (action === 'save_capture') {
     if (connected)
     return jsonResponse({ok:false,error:'settings_busy'},409);
@@ -106,6 +131,7 @@ globalThis.fetch = async (url, options) => {
     if (connected)
       return jsonResponse({ok:false,error:'subscription_busy'},409);
     demoList = null;
+    failover = undefined;
     if (routing?.fromSubscription) routing = null;
     return jsonResponse({ok:true,...connection()});
   }

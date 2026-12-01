@@ -109,10 +109,12 @@ local actions = {
     remove_subscription = {},
     save_reserve = { name = 160, link = 8192, snapshot = 128 },
     remove_reserve = { snapshot = 128 },
+    save_failover = { enabled = 1, snapshot = 128, revision = 128, servers = 515, autoReturn = 1 },
     connect = { server = 128, snapshot = 128, activeServer = 128, routingSource = 12 },
     disconnect = {},
     probe = { server = 128, snapshot = 128 },
     settings = {},
+    save_quic = { enabled = 1 },
     dns_settings = {},
     check_dns = {},
     apply_dns = { profile = 20 },
@@ -127,21 +129,22 @@ local failures = {
     invalid_request = 400, invalid_url = 400, source_not_allowed = 400,
     hwid_limit_reached = 403,
     operation_pending = 409, stale_snapshot = 409, connection_changed = 409, capture_conflict = 409, settings_busy = 409,
-    subscription_busy = 409, reserve_busy = 409, guard_conflict = 409,
+    subscription_busy = 409, reserve_busy = 409, guard_conflict = 409, failover_unavailable = 409,
     too_large = 413,
-    unsupported_subscription = 422, invalid_server = 422, invalid_reserve_name = 422, capture_policy = 422, policy_invalid = 422,
+    unsupported_subscription = 422, invalid_server = 422, invalid_reserve_name = 422, failover_invalid = 422,
+    capture_policy = 422, policy_invalid = 422,
     routing_invalid = 422, routing_assets = 422, routing_assets_invalid = 422, routing_check_failed = 422,
     routing_choice_required = 409, routing_missing = 422, routing_ambiguous = 422, routing_download = 502,
     internal_error = 500, storage_error = 500, rollback_failed = 500, disconnect_failed = 500,
     apply_failed = 502, capture_failed = 502, check_failed = 502, subscription_unavailable = 502, probe_failed = 502,
     guard_failed = 502, hwid_rejected = 502, routing_assets_download = 502,
     capture_not_configured = 503, capture_unavailable = 503, dependency_missing = 503, settings_unavailable = 503,
-    hwid_unavailable = 503,
+    hwid_unavailable = 503, memory_pressure = 503,
     dns_invalid = 422, dns_conflict = 409, dns_unavailable = 503, dns_dependency = 503,
     dns_check_failed = 502, dns_apply_failed = 502, dns_rollback_failed = 500,
 }
 
-local text_fields = { url = true, sources = true, address = true, name = true, link = true }
+local text_fields = { url = true, sources = true, address = true, name = true, link = true, servers = true }
 
 local function action_form(params, action)
     local required = actions[action]
@@ -150,6 +153,8 @@ local function action_form(params, action)
         if not required then return false end
     elseif action == "apply_dns" and params.profile == "custom" then
         required = { profile = 20, address = 512, bootstrap = 15 }
+    elseif action == "save_failover" and params.enabled == "0" then
+        required = { enabled = 1, revision = 128 }
     end
     for key in pairs(params) do
         if key ~= "token" and not required[key] and not (action == "subscription" and key == "confirmHost") then
@@ -160,16 +165,19 @@ local function action_form(params, action)
         local value = params[key]
         local optional = key == "activeServer" or key == "routingSource" or key == "bootstrap"
             or (key == "snapshot" and action == "save_reserve")
+            or (key == "revision" and action == "save_failover")
         local omitted = optional and value == nil
         if not omitted and (type(value) ~= "string" or value == "" or #value > limit
             or (key == "address" and value:find("[%c%s]"))
             or ((key == "name" or key == "link") and value:find("[%c]"))
+            or (key == "servers" and value:find("[^a-zA-Z0-9_.%-%s]"))
             or (not text_fields[key] and not value:match("^[a-zA-Z0-9_.%-]+$"))) then
             return false
         end
     end
     if action == "connect" and params.routingSource ~= nil and params.routingSource ~= "happ"
         and params.routingSource ~= "incy" and params.routingSource ~= "none" then return false end
+    if action == "save_quic" then return params.enabled == "0" or params.enabled == "1" end
     return true
 end
 
@@ -210,10 +218,12 @@ return {
     remove_subscription = function() return connection("remove_subscription") end,
     save_reserve = function() return connection("save_reserve") end,
     remove_reserve = function() return connection("remove_reserve") end,
+    save_failover = function() return connection("save_failover") end,
     probe = function() return connection("probe") end,
     connect = function() return connection("connect") end,
     disconnect = function() return connection("disconnect") end,
     settings = function() return connection("settings") end,
+    save_quic = function() return connection("save_quic") end,
     dns_settings = function() return connection("dns_settings") end,
     check_dns = function() return connection("check_dns") end,
     apply_dns = function() return connection("apply_dns") end,

@@ -22,9 +22,10 @@ APP_DEPENDS = (
     "coreutils-timeout, dnsproxy (>= 0.75.0)"
 )
 RUNTIME = "vpn-routing-runtime"
-RUNTIME_VERSION = "26.10.31-1"
+XRAY_VERSION = "26.11.9"
+RUNTIME_VERSION = f"{XRAY_VERSION}-1"
 RUNTIME_DEPENDS = "ip-full, nftables-json, kmod-nft-tproxy, kmod-nft-fib"
-XRAY_RELEASE = "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/"
+XRAY_RELEASE = f"https://github.com/XTLS/Xray-core/releases/download/v{XRAY_VERSION}/"
 MANAGER_COMMIT = "10b4cb8afdd6db9ee8ce30f0532831e2c0e2a511"
 MANAGER_SOURCE = f"https://raw.githubusercontent.com/rico-x/tproxy-manager/{MANAGER_COMMIT}/"
 MANAGER_BIN = "pkg/tproxy-manager/usr/bin/"
@@ -34,14 +35,14 @@ LICENSES = "usr/share/licenses/vpn-routing-runtime"
 TARGETS = {
     "x86_64": (
         "Xray-linux-64.zip",
-        "e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214",
-        "cc4b84d3069569f297a61f04b914f2bb37e9d202fd7b84cb50def1fc30fd40e1",
+        "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
+        "e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d",
         62,
     ),
     "aarch64_cortex-a53": (
         "Xray-linux-arm64-v8a.zip",
-        "1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d",
-        "5939649960deaf535bcd5f7ce0467a2b1d63b72a2758a6f42eade714ae8d5328",
+        "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
+        "c2d1e66a130556d32089adcf38202fcb6f9027e41fb456cc2cda9a5fabdc093a",
         183,
     ),
 }
@@ -50,12 +51,16 @@ TPROXY = {
     "vless2json.sh": "d9a9557150f2a9c9325358cc74cfb941df750e9562911dd471b530a2bbd51ba4",
     "LICENSE": "050398ca09225ed789e93bcf90230627e9b62a0542aabedb5175ec6214311d59",
 }
+# Existing manual routing profiles store the hashes of these bundled DAT files.
+GEO_ARCHIVE = "Xray-geodata-v26.10.31.zip"
+GEO_SOURCE = "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-arm64-v8a.zip"
+GEO_ARCHIVE_SHA = "1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d"
 GEO = {
     "geoip.dat": "ce90dc02a81528109c99d769e1f8fe3071ded6b02a574f31e62d8f4eee312563",
     "geosite.dat": "9ee94acb06e2f795831fb1589c0dc7af9242b0fb8d9196afd981b915b1097ed3",
 }
 XRAY_LICENSE = "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
-XRAY_README = "0d098928cf19c756a8c956c0b5ca736b75f9eaff0765fd71c26a3dcb413a3dde"
+XRAY_README = "067de2af6dc3cfdd17e64ce8e9d47fd0dd4371570f0aa69938a9d51acd0143b3"
 MIB = 1024 * 1024
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 
@@ -166,6 +171,7 @@ def app_metadata(data):
                     "etc/init.d/vpn-routing-guard",
                     "etc/init.d/vpn-routing-restore",
                     "etc/init.d/vpn-routing-subscription",
+                    "etc/init.d/vpn-routing-failover",
                     "lib/upgrade/keep.d/vpn-routing",
                     "usr/lib/lua/luci/vpn_routing.lua",
                     "usr/share/luci/menu.d/luci-app-vpn-routing.json",
@@ -197,7 +203,7 @@ def runtime_payload(arch, cache):
     zip_name, zip_sha, binary_sha, elf_machine = TARGETS[arch]
     downloaded = source(cache, zip_name, XRAY_RELEASE + zip_name, zip_sha, 20 * MIB)
     with zipfile.ZipFile(io.BytesIO(downloaded)) as release:
-        for name in ("xray", "LICENSE", "README.md", *GEO):
+        for name in ("xray", "LICENSE", "README.md"):
             if release.namelist().count(name) != 1:
                 raise ValueError(f"Unexpected Xray archive entry: {name}")
         binary = verified(release.read("xray"), binary_sha, "xray")
@@ -207,8 +213,13 @@ def runtime_payload(arch, cache):
             f"{BIN}/xray": binary,
             f"{LICENSES}/Xray-LICENSE": verified(release.read("LICENSE"), XRAY_LICENSE, "Xray LICENSE"),
             f"{LICENSES}/Xray-README.md": verified(release.read("README.md"), XRAY_README, "Xray README"),
-            **{f"{ASSETS}/{name}": verified(release.read(name), sha, name) for name, sha in GEO.items()},
         }
+    geo_archive = source(cache, GEO_ARCHIVE, GEO_SOURCE, GEO_ARCHIVE_SHA, 20 * MIB)
+    with zipfile.ZipFile(io.BytesIO(geo_archive)) as release:
+        for name, sha in GEO.items():
+            if release.namelist().count(name) != 1:
+                raise ValueError(f"Unexpected geodata archive entry: {name}")
+            files[f"{ASSETS}/{name}"] = verified(release.read(name), sha, name)
     for name, sha in TPROXY.items():
         is_script = name != "LICENSE"
         path = f"{BIN}/{name}" if is_script else f"{LICENSES}/TPROXY-Manager-LICENSE"

@@ -10,7 +10,7 @@ import tarfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = "luci-app-vpn-routing"
-VERSION = "0.3.13-1"
+VERSION = "0.3.16-1"
 CONFLICTS = ("luci-app-vline-routing", "vline-routing-runtime")
 KEEP = "lib/upgrade/keep.d/vpn-routing"
 LICENSE_PATH = f"usr/share/licenses/{PACKAGE}/LICENSE"
@@ -19,6 +19,7 @@ EXECUTABLES = {
     "etc/init.d/vpn-routing-guard": HERE / "root/etc/init.d/vpn-routing-guard",
     "etc/init.d/vpn-routing-restore": HERE / "root/etc/init.d/vpn-routing-restore",
     "etc/init.d/vpn-routing-subscription": HERE / "root/etc/init.d/vpn-routing-subscription",
+    "etc/init.d/vpn-routing-failover": HERE / "root/etc/init.d/vpn-routing-failover",
     "usr/libexec/vpn-routing/shim/uci": HERE / "runtime/shim/uci",
 }
 FILES = {
@@ -33,7 +34,7 @@ FILES = {
     **{f"usr/lib/vpn-routing/{name}": HERE.parent / name for name in ("route_core.lua", "route_json.lua")},
     **{f"usr/lib/vpn-routing/{name}.lua": HERE / f"runtime/{name}.lua"
        for name in ("platform", "device", "subscription", "probe", "capture", "guard", "service", "connection",
-                    "routing", "geodata", "dns", "backend", "restore", "refresh")},
+                    "routing", "geodata", "dns", "backend", "restore", "refresh", "failover")},
     **EXECUTABLES,
 }
 

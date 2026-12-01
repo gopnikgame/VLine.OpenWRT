@@ -16,10 +16,12 @@
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.3.13-1_all.ipk vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.3.16-1_all.ipk vpn-routing-bundle --arch x86_64
 ```
 
-Сборщик сверяет хеши архивов Xray 26.10.31 и скриптов TPROXY Manager из ревизии `10b4cb8`. Пассивный пакет устанавливает только двоичный файл, два скрипта, данные геомаршрутизации и лицензии. Для офлайн-сборки можно указать `--source-dir` с релизным ZIP, файлами `tproxy-manager.sh`, `vless2json.sh` и `LICENSE` TPROXY Manager. [Релиз Xray](https://github.com/XTLS/Xray-core/releases/expanded_assets/v26.10.31) · [Ревизия TPROXY Manager](https://github.com/rico-x/tproxy-manager/tree/10b4cb8afdd6db9ee8ce30f0532831e2c0e2a511)
+Пассивный пакет содержит Xray 26.11.9, скрипты TPROXY Manager из ревизии `10b4cb8`, файлы геомаршрутизации и лицензии. Встроенные DAT берутся из прежнего релиза, чтобы их контрольные суммы совпадали с сохранёнными профилями маршрутизации. [Релиз Xray](https://github.com/XTLS/Xray-core/releases/expanded_assets/v26.11.9) · [Ревизия TPROXY Manager](https://github.com/rico-x/tproxy-manager/tree/10b4cb8afdd6db9ee8ce30f0532831e2c0e2a511)
+
+Для офлайн-сборки укажите `--source-dir` с релизным ZIP Xray 26.11.9 для целевой архитектуры, файлом `Xray-geodata-v26.10.31.zip` и файлами `tproxy-manager.sh`, `vless2json.sh` и `LICENSE` TPROXY Manager. В качестве архива DAT сохраните `Xray-linux-arm64-v8a.zip` из релиза 26.10.31 под именем `Xray-geodata-v26.10.31.zip`. [Архив DAT](https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-arm64-v8a.zip)
 
 Передайте каталог по доверенному каналу на роутер. Возьмите SHA-256 манифеста из вывода сборщика или вычислите его командой `sha256sum manifest` после проверки и распаковки ZIP. Выполните на роутере от root.
 
@@ -29,7 +31,7 @@ sh install.sh --check SHA256_МАНИФЕСТА
 sh install.sh --install SHA256_МАНИФЕСТА
 ```
 
-`--check` сверяет платформу, файлы и план `opkg`. При нехватке системных пакетов OpenWrt оба режима загружают индексы штатных HTTPS-репозиториев и проверяют подписи ключами роутера. При наличии всех зависимостей комплект устанавливается офлайн. Допустимы новые зависимости из подписанных репозиториев и обновление самого VPN Routing. Для пассивного пакета нужно примерно 42–45 МиБ свободного места и запас, рассчитанный установщиком.
+`--check` сверяет платформу, файлы и план `opkg`. При нехватке системных пакетов OpenWrt оба режима загружают индексы штатных HTTPS-репозиториев и проверяют подписи ключами роутера. При наличии всех зависимостей комплект устанавливается офлайн. Комплект может обновить приложение и пассивный пакет Xray. Объём свободного места для операции рассчитывает установщик.
 
 В зависимости входит `dnsproxy` для DoH, DoT и DoQ. Установщик проверяет его версию и учитывает размер из подписанного индекса, если пакет предстоит установить. Для OpenWrt 24.10.8 это около 9,6 МиБ на AX6S или 10,2 МиБ на x86_64. Новый dnsproxy начинает обслуживать DNS после выбора соответствующего профиля в LuCI. [Пакет dnsproxy](https://openwrt.org/packages/pkgdata/dnsproxy)
 
@@ -47,11 +49,11 @@ HWID создаётся на устройстве и хранится в `/etc/v
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.3.13-1_all.ipk vpn-routing-apk \
+python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.3.16-1_all.ipk vpn-routing-apk \
     --apk /path/to/sdk/staging_dir/host/bin/apk --source-dir /path/to/pinned-sources
 ```
 
-Сборщик упаковывает проверенное содержимое LuCI как `noarch` и собирает пассивный runtime `x86_64` с теми же исходниками и хешами, что для IPK. Для офлайн-сборки в `--source-dir` нужны `Xray-linux-64.zip`, `tproxy-manager.sh`, `vless2json.sh` и `LICENSE` TPROXY Manager. Без этого параметра сборщик загрузит их из закреплённых источников.
+Сборщик упаковывает проверенное содержимое LuCI как `noarch` и использует тот же набор закреплённых исходников, что и IPK для `x86_64`. Без `--source-dir` сборщик загрузит их из закреплённых источников.
 
 Передайте каталог и контрольные суммы по доверенному каналу. Проверьте через `ubus call system board`, что на роутере OpenWrt 25.12 с LuCI и uhttpd, а `apk --print-arch` возвращает `x86_64`. Если требуются системные зависимости, установите их из штатных подписанных репозиториев этой сборки.
 
@@ -70,12 +72,12 @@ cd /tmp/vpn-routing-apk
 sha256sum -c SHA256SUMS &&
 sh check-inactive.sh &&
 apk --no-network --repositories-file /dev/null --allow-untrusted add \
-    ./vpn-routing-runtime-26.10.31-r1.apk ./luci-app-vpn-routing-0.3.13-r1.apk
+    ./vpn-routing-runtime-26.11.9-r1.apk ./luci-app-vpn-routing-0.3.16-r1.apk
 ```
 
 Сборщик также принимает `--sign-key` с путём к закрытому ключу вне проекта. Для пакетов, подписанных ключом, которому роутер уже доверяет, уберите `--allow-untrusted`. [Параметры подписи apk-tools](https://github.com/alpinelinux/apk-tools/blob/v3.0.5/doc/apk.8.scd#L305-L316)
 
-После установки проверьте версии через `apk list --installed 'luci-app-vpn-routing' 'vpn-routing-runtime'`. Должны быть включены службы `vpn-routing-guard`, `vpn-routing-restore` и `vpn-routing-subscription`. В LuCI откройте «Сеть → VPN-маршрутизация» и проверьте подключение. Xray запускается после подключения или восстановления ранее активного соединения.
+После установки проверьте версии через `apk list --installed 'luci-app-vpn-routing' 'vpn-routing-runtime'`. Должны быть включены службы `vpn-routing-guard`, `vpn-routing-restore`, `vpn-routing-subscription` и `vpn-routing-failover`. В LuCI откройте «Сеть → VPN-маршрутизация» и проверьте подключение. Xray запускается после подключения или восстановления ранее активного соединения.
 
 Для удаления обоих пакетов из того же каталога выполните
 

@@ -47,6 +47,14 @@
       "post": true
     }
   },
+  "admin/network/vpn-routing/save_failover": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "save_failover",
+      "post": true
+    }
+  },
   "admin/network/vpn-routing/connect": {
     "action": {
       "type": "call",
@@ -92,6 +100,14 @@
       "type": "call",
       "module": "luci.vpn_routing",
       "function": "dns_settings",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/save_quic": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "save_quic",
       "post": true
     }
   },

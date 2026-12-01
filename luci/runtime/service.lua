@@ -1,6 +1,5 @@
 return function(json, platform, port)
     local xray = platform.dependency("xray")
-    local assets = platform.xray_assets()
     local init = "/etc/init.d/vpn-routing-xray"
     local name = "vpn-routing-xray"
     local config = platform.runtime_dir .. "/xray.json"
@@ -90,28 +89,41 @@ return function(json, platform, port)
         return json.encode(candidate)
     end
 
-    -- Called after inspect() confirms the owned process and its health listener.
-    -- VPN Routing writes this private config before starting Xray, and removes it on stop.
-    function M.routing_matches(routes, health_port)
+    local function active_config(health_port)
         local file = platform.lstat(config)
-        if not file or file.type ~= "reg" or file.uid ~= 0 or file.modestr ~= "rw-------" then return false end
+        if not file or file.type ~= "reg" or file.uid ~= 0 or file.modestr ~= "rw-------" then return nil end
         local bytes = platform.read(config, 256 * 1024)
         local ok, active = pcall(json.decode, bytes or "")
-        if not ok or not json.is_object(active) then return false end
-        local outbound = json.is_array(active.outbounds) and active.outbounds[1]
+        if not ok or not json.is_object(active) then return nil end
         local health = json.is_array(active.inbounds) and active.inbounds[2]
+        if not json.is_object(health) or health.tag ~= "vpn-routing-health" or health.listen ~= "127.0.0.1"
+            or health.protocol ~= "socks" or json.integer(health.port) ~= health_port then return nil end
         local settings = json.is_object(health) and health.settings
         local account = json.is_object(settings) and json.is_array(settings.accounts) and settings.accounts[1]
+        if not json.is_object(account) or account.user ~= M.control_user or type(account.pass) ~= "string" then return nil end
+        return active, account.pass, bytes
+    end
+
+    -- Call only while holding the operation lock and after inspecting the owned listener.
+    function M.health_password(health_port)
+        local _, password = active_config(health_port)
+        return password
+    end
+
+    function M.routing_matches(routes, health_port)
+        local active, password, bytes = active_config(health_port)
+        local outbound = active and json.is_array(active.outbounds) and active.outbounds[1]
         if not json.is_object(outbound) or outbound.tag ~= "proxy"
-            or not json.is_object(account) or type(account.pass) ~= "string" then return false end
-        return bytes == render(outbound, routes, health_port, account.pass)
+            or not password then return false end
+        return bytes == render(outbound, routes, health_port, password)
     end
 
     local function test_config(dir, bytes, rejection, asset_dir)
         local path = dir .. "/candidate.json"
+        if not platform.xray_check_allowed() then return nil, "memory_pressure" end
         if not platform.write(path, bytes) then return nil, "storage_error" end
         local code, err = platform.run({ xray, "run", "-test", "-config", path }, {
-            timeout = 4, env = { XRAY_LOCATION_ASSET = asset_dir or assets },
+            timeout = 4, env = platform.xray_env(asset_dir),
         })
         if code == 0 then return true end
         return nil, err == "dependency_missing" and err or rejection

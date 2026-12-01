@@ -36,6 +36,8 @@ package.preload["nixio.fs"] = function()
             end
         end,
         readlink = function(path) return links[path] end,
+        access = function() return false end,
+        lstat = function(path) return files[path] and { type = "reg" } end,
     }
 end
 
@@ -59,4 +61,25 @@ assert(not platform.child_listener(process, port))
 files["/proc/71/stat"] = "71 (xray) S 42 42 42 "
 exited = true
 assert(not platform.child_listener(process, port))
+
+files["/proc/meminfo"] = "MemTotal:       262144 kB\nMemAvailable:    65535 kB\n"
+local compact = platform.xray_env()
+assert(compact.XRAY_LOCATION_ASSET == "/usr/share/xray")
+assert(compact.GOGC == "60" and compact.GOMEMLIMIT == "80MiB")
+assert(platform.xray_env("/etc/vpn-routing/geodata/test").XRAY_LOCATION_ASSET == "/etc/vpn-routing/geodata/test")
+assert(platform.xray_check_allowed())
+
+files[platform.runtime_dir .. "/xray.json"] = "{}"
+assert(not platform.xray_check_allowed())
+files["/proc/meminfo"] = "MemTotal:       262145 kB\nMemAvailable:    65536 kB\n"
+local large = platform.xray_env()
+assert(large.GOGC == nil and large.GOMEMLIMIT == nil)
+assert(platform.xray_check_allowed())
+
+files["/proc/meminfo"] = "MemTotal:            0 kB\nMemAvailable:        0 kB\n"
+assert(platform.xray_env().GOGC == nil)
+assert(not platform.xray_check_allowed())
+files["/proc/meminfo"] = nil
+assert(platform.xray_env().GOGC == nil)
+assert(platform.xray_check_allowed())
 print("platform tests passed")

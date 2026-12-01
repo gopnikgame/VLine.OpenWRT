@@ -35,6 +35,8 @@ local function fixture()
     local platform = {
         dependency = function(name) return "/usr/bin/" .. name end,
         executable = function(path) return path ~= mock.missing end,
+        xray_check_allowed = function() return not mock.memory_pressure end,
+        xray_env = function() return { GOGC = "60", GOMEMLIMIT = "80MiB" } end,
         write = function(path, data)
             mock.files[path] = data
             return true
@@ -64,6 +66,7 @@ local function fixture()
             mock.owner_checks, mock.curl_baseline = 0, mock.curl_calls
             assert(command[1] == "/usr/bin/xray" and command[2] == "run")
             assert(options.lifetime == 14)
+            assert(options.env.GOGC == "60" and options.env.GOMEMLIMIT == "80MiB")
             assert(not table.concat(command, " "):find(ID, 1, true))
             local config = json.decode(mock.files[argument(command, "-config")])
             local incoming = config.inbounds[1]
@@ -139,6 +142,10 @@ assert(selected.streamSettings.xhttpSettings.host == "web.example.invalid")
 local result = assert(probe.check(selected, PROBE_URL))
 assert(result.result == "response" and result.httpCode == 204 and result.elapsedMs == 12)
 assert(mock.starts == 1 and mock.stops == 1 and mock.cleaned and mock.owner_checks == 2)
+mock.memory_pressure = true
+local deferred, defer_reason = probe.check(selected, PROBE_URL)
+assert(deferred == nil and defer_reason == "memory_pressure")
+assert(mock.starts == 1 and mock.stops == 1 and mock.curl_calls == 1)
 
 mock, probe = fixture()
 mock.answers = { "93.184.215.14", "192.168.1.1" }
@@ -174,6 +181,33 @@ mock.fields.shortId = "00"
 selected = assert(probe.outbound(DIR, LINK))
 assert(selected.streamSettings.network == "raw" and not selected.streamSettings.tlsSettings)
 assert(selected.streamSettings.realitySettings.serverName == "tls.example.invalid")
+local vision_link = "vless://" .. ID .. "@node.example.invalid:443?type=tcp&security=reality&flow=xtls-rprx-vision"
+local vision_user = mock.fields.settings.vnext[1].users[1]
+local function flow(outbound)
+    return outbound.settings.vnext[1].users[1].flow
+end
+vision_user.flow = "xtls-rprx-vision"
+local plain, _, supported = probe.outbound(DIR, vision_link)
+assert(supported and flow(plain) == "xtls-rprx-vision")
+local updated, _, applied = probe.outbound(DIR, vision_link, true)
+assert(applied and flow(updated) == "xtls-rprx-vision-udp443")
+assert(json.equal(plain.streamSettings, updated.streamSettings))
+assert(vision_user.flow == "xtls-rprx-vision" and mock.files[DIR .. "/selected.link"] == vision_link .. "\n")
+vision_user.flow = "xtls-rprx-vision-udp443"
+assert(flow(assert(probe.outbound(DIR, vision_link, false))) == vision_user.flow)
+mock, probe = fixture()
+mock.fields.settings.vnext[1].users[1].flow = "xtls-rprx-vision"
+local xhttp, _, xhttp_supported = probe.outbound(DIR, LINK, true)
+assert(not xhttp_supported and flow(xhttp) == "xtls-rprx-vision")
+mock.fields.settings.vnext[1].users[1].flow = ""
+assert(flow(assert(probe.outbound(DIR, LINK, true))) == "")
+mock.fields.network = "tcp"
+mock.fields.settings.vnext[1].users[1].flow = "xtls-rprx-vision"
+assert(flow(assert(probe.outbound(DIR, vision_link, true))) == "xtls-rprx-vision-udp443")
+mock.fields.security = "reality"
+mock.fields.serverName = "tls.example.invalid"
+mock.fields.publicKey = ("a"):rep(43)
+mock.fields.shortId = "00"
 mock.fields.spiderX = "/?p=0-999999999"
 value, reason = probe.outbound(DIR, LINK)
 assert(value == nil and reason == "invalid_server")
@@ -232,6 +266,7 @@ mock.fields = json.object({
 local link = "hy2://fixture+pass@node.example.invalid/"
 mock.source = "hy2://fixture%2Bpass@node.example.invalid/\n"
 selected = assert(probe.outbound(DIR, link))
+assert(json.equal(selected, assert(probe.outbound(DIR, link, true))))
 assert(selected.protocol == "hysteria" and selected.settings.version == 2)
 assert(selected.settings.address == "93.184.215.14" and selected.settings.port == 443)
 assert(selected.streamSettings.network == "hysteria" and selected.streamSettings.security == "tls")

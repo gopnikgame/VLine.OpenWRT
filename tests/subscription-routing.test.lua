@@ -52,6 +52,7 @@ local function fixture()
         running = false, captured = false, guarded = false,
     }
     local platform = { runtime_dir = RUNTIME, config_dir = CONFIG }
+    function platform.xray_check_allowed() return not e.memory_pressure end
     local function capture_cut(operation, path)
         local trigger = e.cut_trigger
         if not trigger or e.cut_state or trigger.operation ~= operation or trigger.path ~= path then return end
@@ -337,6 +338,20 @@ do
 end
 
 -- Validation and download failures retain the accepted profile, runtime and server snapshot.
+do
+    local e = fixture()
+    e:response({ "incy" }, profile("first"))
+    e:load()
+    assert(e:connect().state == "connected")
+    assert(e.handle("refresh_subscription", {}))
+    local before, fetches = e:snapshot(), e.profile_fetches
+    e:response({ "incy" }, profile("second", true))
+    e.memory_pressure = true
+    e:reject("refresh_subscription", {}, "memory_pressure")
+    e:retained(before, false)
+    assert(e.profile_fetches == fetches and e.dat_fetches == 0)
+end
+
 for _, failure in ipairs({ "invalid_profile", "http", "timeout", "subscription_http", "subscription_offer", "xray", "dat_download", "dat_hash", "policy_write", "apply_head", "apply_capture", "settings_write" }) do
     local e = fixture()
     e:response({ "incy" }, profile("first"))
