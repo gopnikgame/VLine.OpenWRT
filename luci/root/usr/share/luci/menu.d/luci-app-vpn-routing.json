@@ -23,6 +23,14 @@
       "post": true
     }
   },
+  "admin/network/vpn-routing/subscription_link": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "subscription_link",
+      "post": true
+    }
+  },
   "admin/network/vpn-routing/remove_subscription": {
     "action": {
       "type": "call",

@@ -106,6 +106,7 @@ end
 local actions = {
     status = {},
     subscription = { url = 8192 },
+    subscription_link = {},
     remove_subscription = {},
     save_reserve = { name = 160, link = 8192, snapshot = 128 },
     remove_reserve = { snapshot = 128 },
@@ -129,7 +130,7 @@ local failures = {
     invalid_request = 400, invalid_url = 400, source_not_allowed = 400,
     hwid_limit_reached = 403,
     operation_pending = 409, stale_snapshot = 409, connection_changed = 409, capture_conflict = 409, settings_busy = 409,
-    subscription_busy = 409, reserve_busy = 409, guard_conflict = 409, failover_unavailable = 409,
+    subscription_busy = 409, subscription_missing = 409, reserve_busy = 409, guard_conflict = 409, failover_unavailable = 409,
     too_large = 413,
     unsupported_subscription = 422, invalid_server = 422, invalid_reserve_name = 422, failover_invalid = 422,
     capture_policy = 422, policy_invalid = 422,
@@ -155,9 +156,12 @@ local function action_form(params, action)
         required = { profile = 20, address = 512, bootstrap = 15 }
     elseif action == "save_failover" and params.enabled == "0" then
         required = { enabled = 1, revision = 128 }
+    elseif action == "subscription" and params.saved == "1" then
+        required = { saved = 1 }
     end
     for key in pairs(params) do
-        if key ~= "token" and not required[key] and not (action == "subscription" and key == "confirmHost") then
+        if key ~= "token" and not required[key]
+            and not (action == "subscription" and not params.saved and key == "confirmHost") then
             return false
         end
     end
@@ -215,6 +219,7 @@ return {
     preview = preview,
     status = function() return connection("status") end,
     subscription = function() return connection("subscription") end,
+    subscription_link = function() return connection("subscription_link") end,
     remove_subscription = function() return connection("remove_subscription") end,
     save_reserve = function() return connection("save_reserve") end,
     remove_reserve = function() return connection("remove_reserve") end,

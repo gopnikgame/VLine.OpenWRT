@@ -201,10 +201,80 @@
 	resize: vertical;
 }
 
-.vpn-routing-preview textarea.vpn-routing-subscription-url {
-	field-sizing: content;
-	max-height: 10rem;
+.vpn-routing-preview .vpn-routing-subscription-card {
+	display: grid;
+	min-width: 0;
+	gap: 12px;
+	margin-block: 4px;
+	padding: 12px;
+	border: 1px solid var(--vpn-routing-border);
+	border-radius: var(--vpn-routing-radius-sm);
+	background: var(--vpn-routing-elevated);
+}
+
+.vpn-routing-preview .vpn-routing-provider,
+.vpn-routing-preview .vpn-routing-traffic,
+.vpn-routing-preview .vpn-routing-support {
+	display: grid;
+	min-width: 0;
+	gap: 4px;
+}
+
+.vpn-routing-preview .vpn-routing-provider-name {
+	color: var(--vpn-routing-text);
+	font-weight: 680;
+	line-height: 1.3;
 	overflow-wrap: anywhere;
+}
+
+.vpn-routing-preview .vpn-routing-traffic-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 2px 8px;
+}
+
+.vpn-routing-preview .vpn-routing-traffic-value {
+	max-width: 100%;
+	font-size: 0.92rem;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.vpn-routing-preview .vpn-routing-traffic-meter {
+	width: 100%;
+	height: 6px;
+	margin: 0;
+	accent-color: var(--vpn-routing-flow);
+}
+
+.vpn-routing-preview .vpn-routing-support-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.vpn-routing-preview .vpn-routing-support-actions > .vpn-routing-field {
+	flex: 1 1 8rem;
+	min-width: 0;
+}
+
+.vpn-routing-preview .vpn-routing-copy-feedback:empty {
+	display: none;
+}
+
+.vpn-routing-preview .vpn-routing-subscription-link {
+	display: block;
+	min-width: 0;
+	padding: 8px 10px;
+	border-radius: var(--vpn-routing-radius-sm);
+	background: var(--vpn-routing-bg);
+	color: var(--vpn-routing-text);
+	font: 400 0.84rem/1.5 var(--vpn-routing-font-mono);
+	overflow-wrap: anywhere;
+	white-space: normal;
 }
 
 .vpn-routing-preview .vpn-routing-server-select {

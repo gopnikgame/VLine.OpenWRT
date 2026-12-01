@@ -278,6 +278,27 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return host == nil or (type(host) == "string" and host == host:lower() and core.valid_domain(host))
     end
 
+    local function subscription_metadata(value)
+        if not json.is_object(value) then return nil end
+        local result = json.object()
+        local provider, support_id = value.provider, value.supportId
+        if type(provider) == "string" and #provider > 0 and #provider <= 256 and not provider:find("[%c]")
+            and not provider:find("://", 1, true) then result.provider = provider end
+        if type(support_id) == "string" and #support_id <= 64 and support_id:match("^[A-Za-z0-9_.%-]+$") then
+            result.supportId = support_id
+        end
+        for _, field in ipairs({ "usedBytes", "limitBytes" }) do
+            local bytes = json.integer(value[field])
+            if bytes and bytes >= 0 then result[field] = bytes end
+        end
+        if next(result) then return result end
+    end
+
+    local function subscription_host(value)
+        local host = value.url:match("^[Hh][Tt][Tt][Pp][Ss]://([A-Za-z0-9.%-]+)")
+        if host and core.valid_domain(host) then return host:lower() end
+    end
+
     local function cache(path, saved_url)
         path = path or cache_path
         local value, err = load(path, 2 * 1024 * 1024)
@@ -318,6 +339,12 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if revision(manual) > revision(automatic) then automatic = nil else manual = nil end
         end
         return manual, automatic, manual_error or automatic_error
+    end
+
+    local function displayed_subscription(previous)
+        local manual, automatic, err = snapshots(previous)
+        local current = automatic or manual
+        return previous and previous.url and previous or current, current, err
     end
 
     local function saved()
@@ -492,7 +519,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return true
     end
 
-    local function save_subscription(path, url, source_host, servers, previous, preferred, next_revision, current, offers)
+    local function save_subscription(path, url, source_host, servers, previous, preferred, next_revision, current, offers, metadata)
         if current and json.equal(current.routingOffers, offers) and #current.servers == #servers then
             local same = true
             for index, server in ipairs(servers) do
@@ -501,7 +528,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                     or (server == preferred and old.id ~= previous.serverId) then same = false; break end
             end
             if same then
-                current.created, current.revision = platform.uptime(), next_revision
+                current.created, current.revision, current.metadata = platform.uptime(), next_revision, metadata
                 if not save(path, current) then return nil end
                 return current
             end
@@ -517,18 +544,29 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             servers[index] = json.object(server)
         end
         local value = { snapshot = snapshot, url = url, servers = json.array(servers), created = platform.uptime(),
-            sourceHost = source_host, revision = next_revision, routingOffers = offers }
+            sourceHost = source_host, revision = next_revision, routingOffers = offers, metadata = metadata }
         if save(path, value) then return value end
     end
 
-    local function load_subscription(url, config, confirm_host)
+    local function remember_metadata(previous, value)
+        if not previous or previous.url ~= value.url or json.equal(previous.metadata, value.metadata) then return true end
+        previous.metadata = value.metadata
+        return save(settings_path, previous, true)
+    end
+
+    local function load_subscription(url, config, confirm_host, use_saved)
         local previous, err = saved()
         if err then return nil, err end
+        if use_saved then
+            local displayed, _, snapshot_error = displayed_subscription(previous)
+            if not displayed then return nil, snapshot_error or "subscription_missing" end
+            url = displayed.url
+        end
         local current = cache()
         local source_host = confirm_host
             or (previous and previous.url == url and previous.sourceHost)
             or (current and current.url == url and current.sourceHost) or nil
-        local servers, fetch_error, offers = subscription.fetch(url, config.hosts, source_host)
+        local servers, fetch_error, offers, metadata = subscription.fetch(url, config.hosts, source_host)
         if not servers then return nil, fetch_error end
         local preferred = previous and previous.url == url and match_server(servers, previous, true)
         local next_revision = math.max(revision(current), revision(cache(refresh_path))) + 1
@@ -536,12 +574,15 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if previous and previous.url == url and subscription.permitted(url, config.hosts, previous.sourceHost) then
             path, source_host = refresh_path, previous.sourceHost
         end
-        local value = save_subscription(path, url, source_host, servers, previous, preferred, next_revision, nil, offers)
+        local value = save_subscription(path, url, source_host, servers, previous, preferred, next_revision,
+            nil, offers, subscription_metadata(metadata))
         if not value then return nil, "storage_error" end
         local synced, sync_error = update_failover(previous, value)
         if not synced then return nil, sync_error end
+        if not remember_metadata(previous, value) then return nil, "storage_error" end
         local response = routing_choice(value, config)
         response.snapshot, response.servers = value.snapshot, public_servers(value)
+        response.host, response.metadata = subscription_host(value), value.metadata
         response.preferredServerId = preferred and previous.serverId or nil
         return response
     end
@@ -559,7 +600,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             local allowed, denied = subscription.permitted(previous.url, hosts, previous.sourceHost)
             if not allowed then return nil, denied end
             return { id = previous.serverId, name = previous.serverName, link = previous.link,
-                url = previous.url, sourceHost = previous.sourceHost }
+                url = previous.url, sourceHost = previous.sourceHost, metadata = previous.metadata }
         end
         if err then return nil, err end
         local value = manual and manual.snapshot == params.snapshot and manual or automatic
@@ -569,7 +610,8 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             for _, server in ipairs(value.servers) do
                 if server.id == params.server then
                     return { id = server.id, name = server.name, link = server.link,
-                        url = value.url, sourceHost = value.sourceHost, routingOffers = value.routingOffers }
+                        url = value.url, sourceHost = value.sourceHost, routingOffers = value.routingOffers,
+                        metadata = subscription_metadata(value.metadata) }
                 end
             end
         end
@@ -645,14 +687,13 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if result.failover and result.failover.state == "unavailable" and result.state ~= "disconnected" then
             result.state = "degraded"
         end
-        local manual, automatic = snapshots(previous)
-        local current = automatic or manual
-        local displayed = result.hasSavedSubscription and previous or current
+        local displayed, current = displayed_subscription(previous)
         if displayed then
-            local info = json.object({ url = displayed.url })
+            local info = json.object({ host = subscription_host(displayed) })
             if current and current.url == displayed.url then
                 info.snapshot = current.snapshot
                 info.servers = public_servers(current)
+                info.metadata = subscription_metadata(current.metadata)
                 local config = policy()
                 if config then
                     for key, value in pairs(routing_choice(current, config)) do info[key] = value end
@@ -661,6 +702,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 info.snapshot = previous.primarySnapshot or previous.generation
                 info.servers = json.array({ json.object({ id = previous.serverId, name = previous.serverName }) })
                 info.savedOnly = true
+                info.metadata = subscription_metadata(previous.metadata)
             end
             result.subscription = info
         end
@@ -724,7 +766,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if previous.reserve then
                 previous.url, previous.sourceHost, previous.link = nil, nil, nil
                 previous.serverId, previous.serverName, previous.primarySnapshot = nil, nil, nil
-                previous.failover = nil
+                previous.failover, previous.metadata = nil, nil
                 if not save(settings_path, previous, true) then return nil, "storage_error" end
             elseif not platform.remove(settings_path, true) then
                 return nil, "storage_error"
@@ -885,6 +927,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 end
                 new_settings.url, new_settings.sourceHost = server.url, server.sourceHost
                 new_settings.serverId, new_settings.serverName, new_settings.link = server.id, server.name, server.link
+                if server.metadata or not previous or previous.url ~= server.url then
+                    new_settings.metadata = subscription_metadata(server.metadata)
+                end
             end
         end
         local operation = {
@@ -1249,7 +1294,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         local config, config_error = policy()
         if not config then return nil, config_error end
-        local servers, fetch_error, offers = subscription.fetch(previous.url, config.hosts, previous.sourceHost)
+        local servers, fetch_error, offers, metadata = subscription.fetch(previous.url, config.hosts, previous.sourceHost)
         if not servers then return nil, fetch_error end
         local selected = match_server(servers, previous, true)
         local current = refreshed(previous)
@@ -1278,13 +1323,14 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         if apply_error and (not previous.failover or platform.lstat(routing_update_path)) then return nil, apply_error end
         local value = save_subscription(refresh_path, previous.url, previous.sourceHost, servers, previous, selected,
-            next_revision, current, offers)
+            next_revision, current, offers, subscription_metadata(metadata))
         if not value then return nil, "storage_error" end
         if reconnected or apply_error then
             local active, read_error = saved()
             if not active then return nil, read_error or "storage_error" end
             local synced, sync_error = update_failover(active, value)
             if not synced then return nil, sync_error end
+            if not remember_metadata(active, value) then return nil, "storage_error" end
             if apply_error then return nil, apply_error end
             return { state = "reconnected" }
         end
@@ -1294,6 +1340,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         local synced, sync_error = update_failover(previous, value)
         if not synced then return nil, sync_error end
+        if not remember_metadata(previous, value) then return nil, "storage_error" end
         if restore_error then return nil, restore_error end
         if not selected then return { state = "retained" } end
         return { state = current and current.snapshot == value.snapshot and "unchanged" or "updated" }
@@ -1305,7 +1352,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if action == "subscription" or action == "probe" then
             local config, err = policy()
             if not config then return nil, err end
-            if action == "subscription" then return load_subscription(params.url, config, params.confirmHost) end
+            if action == "subscription" then return load_subscription(params.url, config, params.confirmHost, params.saved == "1") end
             local previous, saved_error = saved()
             if saved_error then return nil, saved_error end
             local server, select_error = select_server(params, config.hosts, previous)
@@ -1330,6 +1377,11 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             end)
         end
         if previous_error and action ~= "disconnect" then return nil, previous_error end
+        if action == "subscription_link" then
+            local displayed, _, err = displayed_subscription(previous)
+            if not displayed then return nil, err or "subscription_missing" end
+            return { url = displayed.url }
+        end
         if (action == "restore" or action == "arm_guard") and not resume then return { state = "disconnected" } end
         return platform.with_workspace(function(dir)
             if action == "status" then return status(dir, operation, previous) end

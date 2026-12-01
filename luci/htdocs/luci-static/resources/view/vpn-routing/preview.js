@@ -72,8 +72,8 @@ function post(action, body, signal) {
 	});
 }
 
-function validServerName(name) {
-	return typeof name === 'string' && name.trim().length > 0 && name.length <= 160 &&
+function validServerName(name, limit = 160) {
+	return typeof name === 'string' && name.trim().length > 0 && name.length <= limit &&
 		!name.includes('://') && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(name);
 }
 
@@ -90,6 +90,95 @@ function subscriptionUrl(value) {
 	} catch {
 		return null;
 	}
+}
+
+function trafficSize(bytes) {
+	const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ', 'ПиБ'];
+	let unit = 0;
+	while (bytes >= 1024 && unit < units.length - 1) {
+		bytes /= 1024;
+		unit++;
+	}
+	return bytes.toLocaleString('ru-RU', { maximumFractionDigits: unit ? 1 : 0 }) + '\u00a0' + units[unit];
+}
+
+async function copyField(input, button, feedback, label) {
+	const value = input.value;
+	if (!value)
+		return;
+	let copied = false;
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(value);
+			copied = true;
+		}
+	} catch {
+		// Keep manual copying available when the browser denies clipboard access.
+	}
+	if (input.value !== value)
+		return;
+	if (!copied) {
+		input.focus();
+		input.select();
+		try {
+			copied = document.execCommand('copy');
+		} catch {
+			// The selected field is still available for manual copying.
+		}
+		if (copied)
+			button.focus();
+	}
+	feedback.textContent = copied ? label + ' скопирован.' : label + ' выделен. Скопируйте его вручную.';
+}
+
+function subscriptionCard() {
+	const provider = text('bdi', 'vpn-routing-provider-name', '');
+	const usage = text('span', 'vpn-routing-traffic-value', '');
+	const meter = E('progress', { class: 'vpn-routing-traffic-meter', max: '1', 'aria-label': 'Доля использованного трафика' });
+	const traffic = E('div', { class: 'vpn-routing-traffic', hidden: '' }, [
+		E('div', { class: 'vpn-routing-traffic-summary' }, [text('span', 'vpn-routing-hint', 'Расход трафика'), usage]), meter,
+	]);
+	const id = PREFIX + 'support-id';
+	const supportId = E('input', { id, class: 'vpn-routing-field', readonly: '', type: 'text', spellcheck: 'false' });
+	const copy = text('button', 'vpn-routing-button', 'Копировать', { type: 'button', 'aria-label': 'Копировать ID поддержки' });
+	const feedback = text('p', 'vpn-routing-hint vpn-routing-copy-feedback', '', { role: 'status' });
+	const support = E('div', { class: 'vpn-routing-support', hidden: '' }, [
+		text('label', 'vpn-routing-hint', 'ID для поддержки', { for: id }),
+		E('div', { class: 'vpn-routing-support-actions' }, [supportId, copy]), feedback,
+	]);
+	const heading = E('div', { class: 'vpn-routing-provider' }, [text('span', 'vpn-routing-hint', 'Провайдер VPN'), provider]);
+	const node = E('div', { class: 'vpn-routing-subscription-card', hidden: '' }, [heading, traffic, support]);
+	copy.addEventListener('click', () => copyField(supportId, copy, feedback, 'ID'));
+
+	return {
+		node,
+		update(data) {
+			const metadata = data?.metadata;
+			const host = typeof data?.host === 'string' && data.host.length <= 253 && /^[a-z0-9.-]+$/i.test(data.host) ? data.host : '';
+			const name = validServerName(metadata?.provider, 256) ? metadata.provider : host;
+			const used = Number.isSafeInteger(metadata?.usedBytes) && metadata.usedBytes >= 0 ? metadata.usedBytes : null;
+			const limit = Number.isSafeInteger(metadata?.limitBytes) && metadata.limitBytes >= 0 ? metadata.limitBytes : null;
+			const supportValue = typeof metadata?.supportId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(metadata.supportId)
+				? metadata.supportId : '';
+			heading.hidden = !name;
+			provider.textContent = name;
+			traffic.hidden = used === null;
+			meter.hidden = used === null || limit === null || limit === 0;
+			if (used !== null) {
+				usage.textContent = trafficSize(used) + (limit === 0 ? ' · без лимита' : limit ? ' из ' + trafficSize(limit) : '');
+				if (!meter.hidden) {
+					meter.value = Math.min(used / limit, 1);
+					meter.setAttribute('aria-valuetext', usage.textContent);
+				}
+			}
+			if (supportId.value !== supportValue) {
+				supportId.value = supportValue;
+				feedback.textContent = '';
+			}
+			support.hidden = !supportValue;
+			node.hidden = !name && used === null && !supportValue;
+		},
+	};
 }
 
 function readFailover(value) {
@@ -275,19 +364,34 @@ function failoverPanel(save) {
 function connectionPanel() {
 	const subscriptionHelp = 'Вставьте HTTPS-ссылку на подписку VLESS или Hysteria2. После сохранения она обновляется каждые 6 часов.';
 	const url = field('subscription-url', 'Ссылка подписки', {
-		rows: 2, placeholder: 'https://…',
+		type: 'password', placeholder: 'https://…',
 		help: subscriptionHelp,
 	});
-	url.input.classList.add('vpn-routing-subscription-url');
 	url.input.inputMode = 'url';
-	url.input.required = true;
 	url.input.maxLength = 8192;
+	const card = subscriptionCard();
 	const getServers = text('button', 'vpn-routing-button', 'Получить серверы', {
 		id: PREFIX + 'get-servers', type: 'submit',
 	});
+	const revealInput = text('button', 'vpn-routing-button', 'Показать ввод', {
+		type: 'button', 'aria-controls': url.input.id, 'aria-pressed': 'false', hidden: '',
+	});
+	const cancelEdit = text('button', 'vpn-routing-button', 'Отмена', { type: 'button', hidden: '' });
+	const storedLink = text('code', 'vpn-routing-subscription-link', '', { id: PREFIX + 'stored-link', hidden: '' });
+	const revealLink = text('button', 'vpn-routing-button', 'Показать ссылку', {
+		type: 'button', 'aria-controls': storedLink.id, 'aria-expanded': 'false',
+	});
+	const replaceLink = text('button', 'vpn-routing-button', 'Заменить подписку', { type: 'button' });
+	const linkFeedback = text('p', 'vpn-routing-hint vpn-routing-copy-feedback', '', { role: 'status' });
 	const removeSubscription = text('button', 'vpn-routing-button', 'Удалить подписку', {
 		id: PREFIX + 'remove-subscription', type: 'button', hidden: '',
 	});
+	const manageSubscription = E('details', { class: 'vpn-routing-advanced', hidden: '' }, [
+		text('summary', '', 'Управление подпиской'),
+		E('div', { class: 'vpn-routing-advanced-body' }, [
+			E('div', { class: 'vpn-routing-actions' }, [revealLink, replaceLink, removeSubscription]), storedLink, linkFeedback,
+		]),
+	]);
 	const reserveName = field('reserve-name', 'Название сервера', { placeholder: 'Мой резерв' });
 	reserveName.input.required = true;
 	reserveName.input.maxLength = 160;
@@ -354,7 +458,7 @@ function connectionPanel() {
 	const refresh = text('button', 'vpn-routing-button', 'Обновить', { type: 'button', 'aria-label': 'Обновить статус подключения' });
 	const form = E('form', { class: 'vpn-routing-connection-form', novalidate: '', 'aria-labelledby': PREFIX + 'subscription-title' }, [
 		text('h2', '', 'Подписка', { id: PREFIX + 'subscription-title' }),
-		url.node, E('div', { class: 'vpn-routing-actions' }, [getServers, removeSubscription]), listStatus,
+		card.node, url.node, E('div', { class: 'vpn-routing-actions' }, [getServers, revealInput, cancelEdit]), listStatus, manageSubscription,
 	]);
 	const sources = E('section', { class: 'vpn-routing-pane', 'aria-label': 'Источники подключения' }, [
 		form, reserveEditor, controls,
@@ -374,9 +478,11 @@ function connectionPanel() {
 	let refreshPending = false;
 	let refreshTimer;
 	let failoverTimer;
-	let restore = true;
 	let hasSubscription = false;
 	let loadedSubscription = false;
+	let editingLink = false;
+	let draftUrl = '';
+	let linkRequest = null;
 	let subscriptionServers = null;
 	let routeHelp = '';
 	let reserve = null;
@@ -387,6 +493,7 @@ function connectionPanel() {
 		invalid_url: 'Нужна ссылка HTTPS на стандартном порту, без имени пользователя и пароля.',
 		source_not_allowed: 'Источник подписки не подтверждён. Проверьте домен ссылки.',
 		subscription_unavailable: 'Источник подписки не ответил. Проверьте ссылку и повторите запрос.',
+		subscription_missing: 'Подписка не найдена. Обновите статус или добавьте ссылку заново.',
 		unsupported_subscription: 'В подписке нет поддерживаемых ссылок VLESS или Hysteria2.',
 		hwid_limit_reached: 'Достигнут лимит устройств для этой подписки. Освободите место в списке устройств или обратитесь в поддержку.',
 		hwid_rejected: 'Сервис подписки отклонил HWID роутера. Проверьте ссылку или обратитесь в поддержку.',
@@ -451,7 +558,18 @@ function connectionPanel() {
 				: routeSource.value === 'none' ? 'Правила подписки отключены. Для изменения отключите VPN.'
 				: 'Для изменения правил отключите VPN. Выбранный профиль обновляется вместе с подпиской.' : routeHelp;
 		const chooseRules = !routeChoice.hidden && !routeSource.value && !subscriptionServers.hasManualRouting;
-		getServers.disabled = busy;
+		getServers.disabled = busy || (editingLink && Boolean(subscriptionLocked));
+		getServers.textContent = hasSubscription && !editingLink ? 'Обновить подписку' : 'Получить серверы';
+		manageSubscription.hidden = !hasSubscription || editingLink;
+		url.node.hidden = hasSubscription && !editingLink;
+		revealInput.hidden = url.node.hidden || !url.input.value;
+		revealInput.disabled = busy;
+		cancelEdit.hidden = !hasSubscription || (!editingLink && !(draftUrl && connection?.hasSavedSubscription));
+		cancelEdit.textContent = editingLink ? 'Отмена' : 'Отменить замену';
+		cancelEdit.disabled = busy;
+		replaceLink.hidden = Boolean(subscriptionLocked) || editingLink;
+		replaceLink.disabled = busy || !confirmed;
+		revealLink.disabled = busy || !confirmed;
 		removeSubscription.hidden = !canRemoveSubscription();
 		removeSubscription.disabled = busy;
 		url.input.readOnly = busy || Boolean(subscriptionLocked);
@@ -470,7 +588,7 @@ function connectionPanel() {
 		check.disabled = busy || !rows.has(selected);
 		checkAll.disabled = scan ? scan.cancelled : busy || !rows.size;
 		checkAll.textContent = scan ? 'Остановить проверку' : 'Проверить все';
-		connect.disabled = busy || !confirmed || ((!running || change) && chooseRules)
+		connect.disabled = busy || !confirmed || ((!running || change) && (chooseRules || editingLink))
 			|| (!running && (!rows.has(selected) || connection.canConnect === false));
 		connect.textContent = running && !change ? 'Отключить' : 'Подключить';
 		connect.classList.toggle('vpn-routing-primary', !running || change);
@@ -595,6 +713,7 @@ function connectionPanel() {
 			: formats.length > 1 ? 'Выберите один формат. Его правила загрузятся и сохранятся при подключении.'
 			: 'Правила из подписки загрузятся при подключении и будут обновляться вместе с ней.';
 		subscriptionServers = data;
+		card.update(data);
 		renderServers(preferred, fallback);
 		setStatus(listStatus, 'idle', data?.savedOnly ? 'Сохранённый сервер подписки.'
 			: data?.servers.length ? 'Серверов в подписке: ' + data.servers.length
@@ -675,11 +794,35 @@ function connectionPanel() {
 		url.input.setAttribute('aria-describedby', url.description.id);
 	}
 
-	function clearSubscription() {
+	function setInputVisibility(visible) {
+		url.input.type = visible ? 'text' : 'password';
+		revealInput.textContent = visible ? 'Скрыть ввод' : 'Показать ввод';
+		revealInput.setAttribute('aria-pressed', String(visible));
+	}
+
+	function hideLink() {
+		linkRequest?.abort();
+		linkRequest = null;
+		storedLink.textContent = '';
+		storedLink.hidden = true;
+		revealLink.textContent = 'Показать ссылку';
+		revealLink.setAttribute('aria-expanded', 'false');
+		linkFeedback.textContent = '';
+	}
+
+	function resetLinkEditor() {
 		url.input.value = '';
-		restore = false;
-		loadedSubscription = false;
+		editingLink = false;
 		clearUrlError();
+		setInputVisibility(false);
+	}
+
+	function clearSubscription() {
+		hideLink();
+		manageSubscription.open = false;
+		draftUrl = '';
+		loadedSubscription = false;
+		resetLinkEditor();
 		setServers(null, selected, connection?.serverId);
 	}
 
@@ -692,10 +835,71 @@ function connectionPanel() {
 	url.input.addEventListener('input', () => {
 		if (active || scan)
 			return;
-		restore = false;
-		loadedSubscription = false;
 		clearUrlError();
-		setServers(null, selected, connection?.serverId);
+		updateActions();
+	});
+	revealInput.addEventListener('click', () => setInputVisibility(url.input.type === 'password'));
+	replaceLink.addEventListener('click', () => {
+		hideLink();
+		manageSubscription.open = false;
+		editingLink = true;
+		updateActions();
+		url.input.focus();
+	});
+	cancelEdit.addEventListener('click', () => {
+		if (!editingLink) {
+			hideLink();
+			requestConnection('subscription', { saved: '1' });
+			return;
+		}
+		resetLinkEditor();
+		setStatus(listStatus, 'idle', subscriptionServers?.savedOnly ? 'Сохранённый сервер подписки.'
+			: subscriptionServers?.servers.length ? 'Серверов в подписке: ' + subscriptionServers.servers.length : '');
+		updateActions();
+		getServers.focus();
+	});
+	manageSubscription.addEventListener('toggle', () => {
+		if (!manageSubscription.open)
+			hideLink();
+	});
+	revealLink.addEventListener('click', async () => {
+		if (linkRequest || !storedLink.hidden) {
+			hideLink();
+			return;
+		}
+		const show = value => {
+			storedLink.textContent = value;
+			storedLink.hidden = false;
+			revealLink.textContent = 'Скрыть ссылку';
+			revealLink.setAttribute('aria-expanded', 'true');
+			linkFeedback.textContent = '';
+		};
+		if (draftUrl) {
+			show(draftUrl);
+			return;
+		}
+		const controller = new AbortController();
+		linkRequest = controller;
+		linkFeedback.textContent = 'Получаем ссылку…';
+		const timeout = window.setTimeout(() => controller.abort(), 8000);
+		try {
+			if (!L.env.token)
+				throw new Error('no session');
+			const reply = await post('subscription_link', new URLSearchParams({ token: L.env.token }), controller.signal);
+			const data = await reply.json();
+			const value = reply.ok && data?.ok === true && subscriptionUrl(data.url);
+			if (!value)
+				throw new Error('invalid subscription link');
+			if (linkRequest === controller && manageSubscription.open && node.isConnected)
+				show(value);
+		} catch {
+			if (linkRequest === controller && manageSubscription.open)
+				linkFeedback.textContent = 'Не удалось получить ссылку. Обновите статус и повторите.';
+		} finally {
+			window.clearTimeout(timeout);
+			if (linkRequest === controller)
+				linkRequest = null;
+		}
 	});
 
 	const actions = {
@@ -778,7 +982,7 @@ function connectionPanel() {
 				} else if (probing && data?.error === 'probe_failed' && scan) {
 					updateProbe(values.server, 'idle', 'Не проверен', failed);
 					skipped = true;
-				} else if (action === 'subscription' && data?.error === 'source_not_allowed' && !values.confirmHost) {
+				} else if (action === 'subscription' && data?.error === 'source_not_allowed' && values.url && !values.confirmHost) {
 					const host = new URL(values.url).hostname;
 					if (window.confirm('Разрешить загрузку подписки с домена «' + host + '»?'))
 						retryHost = host;
@@ -794,6 +998,8 @@ function connectionPanel() {
 				setServers(data, selected, data.preferredServerId);
 				hasSubscription = true;
 				loadedSubscription = true;
+				draftUrl = values.url || '';
+				resetLinkEditor();
 			} else if (probing) {
 				setProbe(values.server, data);
 				checked = true;
@@ -810,8 +1016,11 @@ function connectionPanel() {
 					setStatus(reserveStatus, 'ready', action === 'save_reserve' ? 'Резерв сохранён.' : 'Резерв удалён.');
 				if (failoverMutation)
 					setStatus(failover.status, 'ready', data.failover.enabled ? 'Авторезерв сохранён.' : 'Авторезерв выключен.');
-				if (action === 'connect' && rows.has(values.server))
+				if (action === 'connect' && rows.has(values.server)) {
 					updateProbe(values.server, 'ready', 'Доступен', 'Контрольный HTTP HEAD при подключении');
+					if (data.activeSource !== 'reserve')
+						draftUrl = '';
+				}
 				if (action === 'remove_subscription') {
 					finishRemoval();
 				} else if (action === 'status' && data.hasSubscription === false && loadedSubscription) {
@@ -819,22 +1028,20 @@ function connectionPanel() {
 				}
 				if (!quiet && data.state === 'restoring')
 					refreshWhileRestoring();
-				if (action === 'status' && data.subscription) {
-					const savedUrl = subscriptionUrl(data.subscription.url);
-					if (savedUrl && savedUrl !== url.input.value &&
-					    (data.state !== 'disconnected' || (restore && !url.input.value))) {
-						url.input.value = savedUrl;
-						restore = false;
-						loadedSubscription = true;
-						clearUrlError();
-						setServers(null, selected, data.serverId);
-					}
-					if (savedUrl === url.input.value && data.subscription.snapshot &&
-					    (data.subscription.snapshot !== subscriptionServers?.snapshot ||
-					     data.subscription.routingSource !== subscriptionServers?.routingSource ||
-					     data.subscription.hasManualRouting !== subscriptionServers?.hasManualRouting)) {
+				if (action === 'status' && data.state !== 'disconnected' && data.hasSavedSubscription && (draftUrl || editingLink)) {
+					draftUrl = '';
+					resetLinkEditor();
+					hideLink();
+				}
+				if (action === 'status' && data.subscription && !draftUrl) {
+					const info = data.subscription;
+					card.update(info);
+					if (info.snapshot && (info.snapshot !== subscriptionServers?.snapshot ||
+					    info.routingSource !== subscriptionServers?.routingSource ||
+					    info.hasManualRouting !== subscriptionServers?.hasManualRouting)) {
 						try {
-							setServers(data.subscription, selected, data.serverId);
+							hideLink();
+							setServers(info, selected, data.serverId);
 							loadedSubscription = true;
 						} catch {
 							setStatus(listStatus, 'error', 'Получите список серверов заново.');
@@ -935,10 +1142,14 @@ function connectionPanel() {
 
 	form.addEventListener('submit', event => {
 		event.preventDefault();
-		if (active || scan)
+		if (getServers.disabled)
 			return;
-		restore = false;
-		const value = subscriptionUrl(url.input.value.trim());
+		hideLink();
+		if (url.node.hidden && !draftUrl) {
+			requestConnection('subscription', { saved: '1' });
+			return;
+		}
+		const value = url.node.hidden ? draftUrl : subscriptionUrl(url.input.value.trim());
 		if (!value) {
 			listStatus.textContent = 'Вставьте полную ссылку HTTPS без пробелов.';
 			url.input.setAttribute('aria-invalid', 'true');
@@ -947,7 +1158,7 @@ function connectionPanel() {
 			return;
 		}
 		clearUrlError();
-		url.input.value = value;
+		setInputVisibility(false);
 		requestConnection('subscription', { url: value });
 	});
 	removeSubscription.addEventListener('click', () => {
@@ -1000,6 +1211,10 @@ function connectionPanel() {
 
 	return {
 		node,
+		hideLink() {
+			hideLink();
+			setInputVisibility(false);
+		},
 		refresh() {
 			if (active || scan)
 				refreshPending = true;
@@ -1252,35 +1467,7 @@ function hwidPanel() {
 	const copy = text('button', 'vpn-routing-button', 'Копировать', {
 		type: 'button', 'aria-label': 'Копировать HWID', disabled: '',
 	});
-	copy.addEventListener('click', async () => {
-		const value = hwid.input.value;
-		if (!value)
-			return;
-		let copied = false;
-		try {
-			if (navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(value);
-				copied = true;
-			}
-		} catch {
-			// Keep manual copying available when the browser denies clipboard access.
-		}
-		if (hwid.input.value !== value)
-			return;
-		if (!copied) {
-			hwid.input.focus();
-			hwid.input.select();
-			try {
-				copied = document.execCommand('copy');
-			} catch {
-				// The selected field is still available for manual copying.
-			}
-			if (copied)
-				copy.focus();
-		}
-		hwid.description.textContent = copied ? 'HWID скопирован.'
-			: 'HWID выделен. Скопируйте его вручную.';
-	});
+	copy.addEventListener('click', () => copyField(hwid.input, copy, hwid.description, 'HWID'));
 	return {
 		node: E('section', { class: 'vpn-routing-pane vpn-routing-devices', 'aria-labelledby': PREFIX + 'hwid-title' }, [
 			text('h2', '', 'Идентификатор роутера', { id: PREFIX + 'hwid-title' }),
@@ -1731,8 +1918,10 @@ function application() {
 			tab.panel.hidden = !selected;
 		});
 		hint.textContent = tabs[index].hint;
-		if (tabs[index].key === 'settings')
+		if (tabs[index].key === 'settings') {
+			connection.hideLink();
 			settings.refresh();
+		}
 		if (focus)
 			tabs[index].button.focus();
 	}

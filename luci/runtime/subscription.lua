@@ -3,6 +3,8 @@ local BODY_LIMIT = 512 * 1024
 local URL_LIMIT = 8192
 local SERVER_LIMIT = 256
 local NAME_LIMIT = 160
+local SUPPORT_ID_LIMIT = 64
+local MAX_EXACT_INTEGER = 9007199254740991
 local UUID_PATTERN = "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"
 local URI_CHARS = "^[A-Za-z0-9%-._~:/?%[%]@!$&'()*+,;=%%]*$"
 local function uri_bytes(value)
@@ -176,34 +178,113 @@ local function add_offer(offers, line, core)
     return true
 end
 
-local function routing_headers(input, core)
+local METADATA_NAMES = {
+    ["profile-title"] = "title", ["subscription-userinfo"] = "traffic", announce = "announce",
+    ["support-id"] = "support_id", ["x-support-id"] = "support_id",
+}
+
+local function header_text(value, core, limit)
+    if type(value) ~= "string" then return nil end
+    if value:sub(1, 7):lower() == "base64:" then
+        local ok, decoded = pcall(core.decode_base64, value:sub(8), limit)
+        if not ok then return nil end
+        value = decoded
+    end
+    if #value <= limit then return trim(value) end
+end
+
+local function provider_name(value, core)
+    local name = header_text(value, core, NAME_LIMIT)
+    if name and name ~= "" and safe_utf8(name) and not name:find("[<>]")
+        and not percent_decode(name):find("://", 1, true) then
+        return name
+    end
+end
+
+local function traffic_integer(value)
+    if #value > 16 or not value:match("^[0-9]+$") then return nil end
+    local number = tonumber(value)
+    if number <= MAX_EXACT_INTEGER then return number end
+end
+
+local function traffic_values(value)
+    if type(value) ~= "string" or #value > 1024 then return nil end
+    local counters = {}
+    for item in value:gmatch("[^;]+") do
+        local key, amount = item:match("^[ \t]*([A-Za-z]+)[ \t]*=[ \t]*(.-)[ \t]*$")
+        key = key and key:lower()
+        if key == "upload" or key == "download" or key == "total" then
+            counters[key] = counters[key] == nil and traffic_integer(amount) or false
+        end
+    end
+    local used
+    if counters.upload and counters.download and counters.upload <= MAX_EXACT_INTEGER - counters.download then
+        used = counters.upload + counters.download
+    end
+    return used, counters.total or nil
+end
+
+local function valid_support_id(value)
+    return type(value) == "string" and #value <= SUPPORT_ID_LIMIT and value:match("^[A-Za-z0-9][A-Za-z0-9._%-]*$") ~= nil
+end
+
+local function announcement_id(value, core)
+    local announcement = header_text(value, core, 4096)
+    if not announcement then return nil end
+    local support_id
+    for start_pos, candidate, next_pos in announcement:gmatch("()Ваш[ \t]+ID[ \t]*:[ \t]*([A-Za-z0-9._%-]+)()") do
+        if valid_support_id(candidate) and (start_pos == 1 or ascii_space(announcement:byte(start_pos - 1)))
+            and (next_pos > #announcement or ascii_space(announcement:byte(next_pos))) then
+            if support_id then return nil end
+            support_id = candidate
+        end
+    end
+    return support_id
+end
+
+local function subscription_metadata(values, core, json)
+    local provider = provider_name(values.title, core)
+    local used, limit = traffic_values(values.traffic)
+    local support_id = valid_support_id(values.support_id) and values.support_id or announcement_id(values.announce, core)
+    if provider or used or limit or support_id then
+        return json.object({ provider = provider, usedBytes = used, limitBytes = limit, supportId = support_id })
+    end
+end
+
+local function response_headers(input, core)
     if type(input) ~= "string" or #input > core.headers_limit then return nil, "routing_invalid" end
     input = input:gsub("\r\n", "\n")
     if input:find("[%z\1-\8\11-\31\127]") then return nil, "routing_invalid" end
-    local offers, status, final, closed = {}, nil, false, true
+    local offers, metadata, status, final, closed = {}, {}, nil, false, true
     for line in input:gmatch("([^\n]*)\n") do
         if closed then
             local version, code, reason = line:match("^HTTP/([0-9.]+) (%d%d%d)(.*)$")
             if final or not ({ ["1.0"] = true, ["1.1"] = true, ["2"] = true, ["3"] = true })[version]
                 or (code ~= "200" and code:sub(1, 1) ~= "1")
                 or (reason ~= "" and reason:sub(1, 1) ~= " ") then return nil, "routing_invalid" end
-            status, closed, offers = code, false, {}
+            status, closed = code, false
         elseif line == "" then
             closed, final = true, status == "200"
         else
             local name, value = line:match("^([!#$%%&'*+.^_\96|~0-9A-Za-z%-]+):[ \t]*(.-)[ \t]*$")
             if not name then return nil, "routing_invalid" end
-            if status == "200" and (name:lower() == "routing" or name:lower() == "autorouting") then
-                local expected = name:lower() == "routing" and "happ" or "incy"
-                local source = routing_offer(value, core)
-                if source ~= expected then return nil, "routing_invalid" end
-                local ok, err = add_offer(offers, value, core)
-                if not ok then return nil, err end
+            if status == "200" then
+                name = name:lower()
+                if name == "routing" or name == "autorouting" then
+                    local expected = name == "routing" and "happ" or "incy"
+                    local source = routing_offer(value, core)
+                    if source ~= expected then return nil, "routing_invalid" end
+                    local ok, err = add_offer(offers, value, core)
+                    if not ok then return nil, err end
+                elseif METADATA_NAMES[name] then
+                    local field = METADATA_NAMES[name]
+                    metadata[field] = metadata[field] == nil and value or false
+                end
             end
         end
     end
     if not final or not closed or input:sub(-2) ~= "\n\n" then return nil, "routing_invalid" end
-    return offers
+    return offers, nil, metadata
 end
 
 local function parse_subscription(body, core)
@@ -296,15 +377,15 @@ return function(json, platform, core, device)
             if not body then return nil end
             local parsed, parse_error, offers = parse_subscription(body, core)
             if not parsed then return nil, parse_error or "unsupported_subscription" end
-            local from_headers, header_error = routing_headers(platform.read(headers_file, core.headers_limit), core)
+            local from_headers, header_error, metadata = response_headers(platform.read(headers_file, core.headers_limit), core)
             if not from_headers then return nil, header_error end
             for _, offer in pairs(from_headers) do
                 local ok, err = add_offer(offers, offer, core)
                 if not ok then return nil, err end
             end
-            return { servers = parsed, offers = json.object(offers) }
+            return { servers = parsed, offers = json.object(offers), metadata = subscription_metadata(metadata, core, json) }
         end)
-        if response_data then return response_data.servers, nil, response_data.offers end
+        if response_data then return response_data.servers, nil, response_data.offers, response_data.metadata end
         if outcome == "unsupported_subscription" or outcome == "hwid_limit_reached" or outcome == "hwid_rejected"
             or outcome == "routing_invalid" or outcome == "routing_ambiguous" then
             return nil, outcome

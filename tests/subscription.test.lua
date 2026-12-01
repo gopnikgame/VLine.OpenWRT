@@ -330,4 +330,51 @@ assert(not params and err == "routing_download")
 assert(not backend.valid_offers(json.object({ happ = happ, extra = "ignored" })))
 assert(not backend.routing_params(json.object({ happ = happ }), "incy", WORKSPACE))
 
+local function metadata(headers)
+    local server_list, fetch_error, _, info = fetched(VLESS, "HTTP/2 200\r\n" .. headers .. "\r\n")
+    assert(server_list and #server_list == 1 and not fetch_error, "optional metadata must not prevent import")
+    return info
+end
+
+local title = "★ Тестовый провайдер"
+local notice = "Использовано: 42 GiB Ваш ID: test-user_24\nhttps://example.test/private"
+local parsed, metadata_error, routed, info = fetched(VLESS,
+    "HTTP/1.1 103 Early Hints\r\nProfile-Title: ignored\r\nSupport-Id: ignored\r\n\r\nHTTP/2 200\r\n"
+    .. "PROFILE-TITLE: base64:" .. base64(title) .. "\r\n"
+    .. "subscription-userinfo: download=17179869184; upload=3; total=0; expire=0\r\n"
+    .. "announce: base64:" .. base64(notice) .. "\r\nsupport-url: https://example.test/private\r\n"
+    .. "Routing: " .. happ .. "\r\n\r\n")
+assert(parsed and not metadata_error and routed.happ == happ)
+assert(json.is_object(info) and json.equal(info, json.object({ provider = title, usedBytes = 17179869187,
+    limitBytes = 0, supportId = "test-user_24" })))
+
+info = metadata("Profile-Title: Example Provider  \r\n"
+    .. "Subscription-Userinfo: upload = 0; download=0; total=1024; custom=ignored\r\n"
+    .. "X-Support-ID: account.A-17\r\nannounce: Ваш ID: lower-priority\r\n")
+equal(info.provider, "Example Provider")
+equal(info.usedBytes, 0)
+equal(info.limitBytes, 1024)
+equal(info.supportId, "account.A-17")
+
+for _, headers in ipairs({
+    "", "profile-title: base64:invalid!!\r\n", "profile-title: " .. string.rep("X", 161) .. "\r\n",
+    "profile-title: https%3A%2F%2Fexample.test/private\r\n",
+    "profile-title: base64:" .. base64("fake\226\128\174provider") .. "\r\n",
+    "profile-title: one\r\nProfile-Title: two\r\n",
+    "support-id: ambiguous-1\r\nx-support-id: ambiguous-2\r\n",
+    "announce: Ваш ID: test-user/private\r\n", "announce: prefixВаш ID: test-user\r\n",
+    "announce: Ваш ID: first Ваш ID: second\r\n", "announce: Ваш ID: " .. string.rep("x", 65) .. "\r\n",
+    "subscription-userinfo: upload=3; download=9007199254740991; total=-1\r\n",
+    "subscription-userinfo: upload=NaN; download=1; total=9007199254740992\r\n",
+    "subscription-userinfo: upload=2; upload=2; download=7; total=1; total=0\r\n",
+}) do
+    equal(metadata(headers), nil)
+end
+
+info = metadata("subscription-userinfo: upload=1; download=9007199254740990\r\n"
+    .. "support-id: https://example.test/private\r\nannounce: Ваш ID: fallback-user\r\n")
+equal(info.usedBytes, 9007199254740991)
+equal(info.limitBytes, nil)
+equal(info.supportId, "fallback-user")
+
 print("subscription runtime tests passed")

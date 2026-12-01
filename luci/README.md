@@ -5,7 +5,7 @@
 - **Подключение** загружает подписку, сохраняет один ручной резерв VLESS и позволяет выбрать и проверить сервер. По умолчанию перехват отдельным экземпляром Xray охватывает TCP и UDP IPv4 всей `br-lan`.
 - **Настройки** показывают состояние правил, действующий локальный DNS, охват LAN и HWID. Охват можно ограничить списком устройств.
 
-Предпросмотр доступен в сеансе LuCI пользователя root через POST с CSRF-токеном. Ссылка подписки видна в редактируемом поле и передаётся в теле запроса. Тела профилей остаются в памяти на время обработки. Предел URL-encoded запроса 96 КиБ выбран с запасом относительно лимита LuCI 24.10 в 100 КиБ. [Диспетчер LuCI 24.10](https://github.com/openwrt/luci/blob/openwrt-24.10/modules/luci-base/ucode/dispatcher.uc#L643-L675), [HTTP LuCI 24.10](https://github.com/openwrt/luci/blob/openwrt-24.10/modules/luci-base/ucode/http.uc#L15-L16)
+Предпросмотр доступен в сеансе LuCI пользователя root через POST с CSRF-токеном. Ввод ссылки скрыт по умолчанию. Для просмотра сохранённой ссылки откройте «Управление подпиской». Тела профилей остаются в памяти на время обработки. Предел URL-encoded запроса 96 КиБ выбран с запасом относительно лимита LuCI 24.10 в 100 КиБ. [Диспетчер LuCI 24.10](https://github.com/openwrt/luci/blob/openwrt-24.10/modules/luci-base/ucode/dispatcher.uc#L643-L675), [HTTP LuCI 24.10](https://github.com/openwrt/luci/blob/openwrt-24.10/modules/luci-base/ucode/http.uc#L15-L16)
 
 ## Сценарий подключения
 
@@ -95,8 +95,9 @@ LuCI сохраняет политику в `/etc/vpn-routing/policy.json` от 
 
 | Действие | Параметры кроме токена | Положительный результат |
 | --- | --- | --- |
-| `status` | — | `state` со значением `disconnected`, `restoring`, `connected` или `degraded`. `hasSubscription` показывает наличие сохранённой или загруженной подписки, `hasSavedSubscription` — наличие сохранённого источника. Для выбранного сервера передаются `serverId`, `activeSource` со значением `subscription` или `reserve` и `serverName` при действующем подключении или восстановлении. `subscription` содержит `url`, `snapshot` и `servers`. Метка `savedOnly` обозначает сервер из сохранённой записи после потери списка. Поле `reserve` содержит `id`, `name` и `snapshot`. |
-| `subscription` | `url`, опционально `confirmHost` | `snapshot` и `servers`. Список содержит до 256 пар `id`, `name`. `routingSources` содержит предложенные форматы `happ`/`incy`, `routingSource` — сохранённый выбор этой подписки, `hasManualRouting` — приоритет самостоятельного профиля. Эти поля доступны и внутри `status.subscription`. |
+| `status` | — | `state` со значением `disconnected`, `restoring`, `connected` или `degraded`. `hasSubscription` показывает наличие сохранённой или загруженной подписки, `hasSavedSubscription` — наличие сохранённого источника. Для выбранного сервера передаются `serverId`, `activeSource` со значением `subscription` или `reserve` и `serverName` при действующем подключении или восстановлении. `subscription` содержит `host`, `snapshot`, `servers` и, при наличии, `metadata`. Метка `savedOnly` обозначает сервер из сохранённой записи после потери списка. Поле `reserve` содержит `id`, `name` и `snapshot`. |
+| `subscription` | `url` и необязательный `confirmHost`, либо только `saved=1` | `snapshot` и `servers`. Список содержит до 256 пар `id`, `name`. `routingSources` содержит предложенные форматы `happ`/`incy`, `routingSource` — сохранённый выбор этой подписки, `hasManualRouting` — приоритет самостоятельного профиля. Также передаются `host` и доступная `metadata`. Эти поля доступны и внутри `status.subscription`. |
+| `subscription_link` | — | `url` текущей подписки для явного раскрытия. При отсутствии подписки возвращается HTTP 409 `subscription_missing`. |
 | `remove_subscription` | — | Статус с `hasSubscription: false`. Если используется сервер подписки, возвращается HTTP 409. |
 | `save_reserve` | `name`, `link`, при замене `snapshot` | Статус с новым снимком резерва. |
 | `remove_reserve` | `snapshot` | Статус после удаления резерва. При активном резерве или его восстановлении возвращается HTTP 409. |
@@ -111,6 +112,8 @@ LuCI сохраняет политику в `/etc/vpn-routing/policy.json` от 
 | `dns_settings` | — | Действующие `profile`, `addresses`, наличие `encryptedAvailable` и возможность редактирования `configurable`. `system` обозначает внешнюю настройку OpenWrt. |
 | `check_dns` | — | Тот же результат с `checked: true` после ответа на контрольный запрос. |
 | `apply_dns` | `profile`, для `custom` также `address` и опционально `bootstrap` | Тот же результат после проверки и применения. При отказе возвращается код причины. |
+
+`metadata` содержит доступные поля `provider`, `usedBytes`, `limitBytes` и `supportId`. Расход складывается из входящего и исходящего трафика, который сообщает провайдер. Нулевой лимит означает безлимитный тариф. Карточка обновляется с тем же запросом, что и список серверов.
 
 Снимок привязывает действие к конкретной версии списка подписки или записи резерва. Серверная часть отклоняет устаревшие снимки и неизвестные идентификаторы. Пока операция выполняется или откатывается, `status` возвращает HTTP 409. Это сохраняет блокировку кнопки, если браузер запрашивает статус после таймаута.
 

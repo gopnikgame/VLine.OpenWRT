@@ -64,6 +64,10 @@ const luaHarness = [
     '                    return { state = "connected", serverId = params.server, serverName = "Fixture" }',
     '                end',
     '                if action == "remove_subscription" then return { state = "disconnected", hasSubscription = false } end',
+    '                if action == "subscription_link" then return { url = "https://outside.example.test/fixture" } end',
+    '                if action == "subscription" and params.saved == "1" then',
+    '                    return { snapshot = "fixture", servers = json.array() }',
+    '                end',
     '                if action == "save_reserve" then',
     '                    assert(params.link:match("^vless://") and params.snapshot == fixture.expectedActive)',
     '                    return { state = "disconnected", reserve = json.object({ id = "reserve-fixture",',
@@ -137,7 +141,7 @@ test('LuCI menu and POST paths inherit admin authentication', () => {
     const base = 'admin/network/vpn-routing';
     assert.deepEqual(menu[base].action, { type: 'view', path: 'vpn-routing/preview' });
     assert.equal(menu[base + '/restore'], undefined);
-    for (const suffix of ['preview', 'subscription', 'connect', 'disconnect', 'status', 'probe',
+    for (const suffix of ['preview', 'subscription', 'subscription_link', 'connect', 'disconnect', 'status', 'probe',
         'remove_subscription', 'save_reserve', 'remove_reserve', 'save_failover',
         'settings', 'save_capture', 'save_routing', 'save_quic', 'dns_settings', 'check_dns', 'apply_dns']) {
         assert.equal(menu[base + '/' + suffix].action.post, true);
@@ -391,6 +395,21 @@ test('LuCI passes an optional, normalized DNS confirmation only for subscription
         'outside.test/fixture', 'https://outside.test', 'a'.repeat(64) + '.test', 'a.'.repeat(125) + 'test',
         ['outside.example.test', 'second.example.test']]) {
         assert.deepEqual(call({ ...params, confirmHost }, { method }), [400, { ok: false, error: 'invalid_request' }]);
+    }
+});
+
+test('LuCI requires authentication to reveal or refresh a saved subscription without its URL', (t) => {
+    const call = fixtures(t);
+    const reveal = { method: 'subscription_link' };
+    assert.equal(call({ token }, reveal)[0], 200);
+    assert.equal(call({ token: 'wrong' }, reveal)[0], 403);
+    assert.equal(call({ token, url: 'https://outside.example.test/fixture' }, reveal)[0], 400);
+    assert.equal(call({ token }, { ...reveal, env: { REQUEST_METHOD: 'GET' } })[0], 405);
+    const refresh = { method: 'subscription' };
+    assert.equal(call({ token, saved: '1' }, refresh)[0], 200);
+    for (const params of [{ saved: '0' }, { saved: '1', url: 'https://outside.example.test/fixture' },
+        { saved: '1', confirmHost: 'outside.example.test' }]) {
+        assert.equal(call({ token, ...params }, refresh)[0], 400);
     }
 });
 

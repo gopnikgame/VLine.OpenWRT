@@ -63,7 +63,7 @@ local other_host = "another.example.invalid"
 local other_url = "https://" .. other_host .. "/replacement"
 local device = dofile("luci/runtime/device.lua")(platform)
 local subscription_fetches = 0
-local refresh_fixture, fetch_failure
+local refresh_fixture, fetch_failure, metadata_fixture
 local function permitted(url, hosts, approved)
     local host = url:match("^https://([^/]+)/")
     if (approved and approved ~= host) or not (hosts[host] or host == approved) then
@@ -84,7 +84,7 @@ local subscription = {
         if refresh_fixture then
             local entries = {}
             for i, entry in ipairs(refresh_fixture) do entries[i] = { name = entry.name, link = entry.link } end
-            return entries
+            return entries, nil, nil, metadata_fixture
         end
         return { { name = "Тестовый узел", link = fixture_link }, { name = "Тестовый узел 2", link = second_link } }
     end,
@@ -320,7 +320,9 @@ rejected("remove_subscription", {}, "subscription_busy")
 assert(handle("disconnect", {}).state == "disconnected")
 assert(not running and not captured and not guarded and not get(marker))
 assert(get(settings).resume == false)
-assert(handle("status", {}).subscription.url == fixture_url)
+assert(handle("status", {}).subscription.host == fixture_host)
+assert(not handle("status", {}).subscription.url)
+assert(handle("subscription_link", {}).url == fixture_url)
 local idle_routing = assert(handle("settings", {})).routingStatus
 assert(idle_routing.state == "inactive" and not idle_routing.rules)
 assert(handle("save_routing", { source = "none" }).routing == nil)
@@ -390,7 +392,7 @@ files[settings] = persisted
 assert(handle("arm_guard", {}).state == "restoring" and guarded and not running and not captured)
 local restoring = assert(handle("status", {}))
 assert(restoring.state == "restoring" and restoring.serverId == second.id)
-assert(restoring.subscription.url == fixture_url and restoring.subscription.savedOnly
+assert(restoring.subscription.host == fixture_host and not restoring.subscription.url and restoring.subscription.savedOnly
     and restoring.subscription.servers[1].id == second.id)
 local restoring_settings = assert(handle("settings", {}))
 assert(not restoring_settings.editable and restoring_settings.routingStatus.state == "unverified")
@@ -458,7 +460,8 @@ rejected("probe", { snapshot = fresh.snapshot, server = fresh.servers[1].id }, "
 rejected("subscription", { url = other_url }, "source_not_allowed")
 rejected("subscription", { url = other_url, confirmHost = fixture_host }, "source_not_allowed")
 local replacement = assert(handle("subscription", { url = other_url, confirmHost = other_host }))
-assert(handle("status", {}).subscription.url == other_url)
+assert(handle("status", {}).subscription.host == other_host and not handle("status", {}).subscription.url)
+assert(handle("subscription_link", {}).url == other_url)
 replacement = assert(handle("subscription", { url = other_url }))
 assert(handle("connect", { snapshot = replacement.snapshot, server = replacement.servers[1].id }).state == "connected")
 assert(get(settings).sourceHost == other_host and get(settings).url == other_url)
@@ -475,6 +478,8 @@ assert(handle("settings", {}).hwid == original_hwid)
 put(policy, { capture = profile, subscriptionHosts = json.array({ fixture_host }) })
 local before_idle = subscription_fetches
 assert(handle("refresh_subscription", {}).state == "idle" and subscription_fetches == before_idle)
+rejected("subscription_link", {}, "subscription_missing")
+rejected("subscription", { saved = "1" }, "subscription_missing")
 local first_uri = "vless://11111111-1111-4111-8111-111111111111@router.example.invalid:443?security=reality"
 local changed_uri = "vless://22222222-2222-4222-8222-222222222222@router.example.invalid:443?security=reality"
 local next_uri = "vless://33333333-3333-4333-8333-333333333333@router.example.invalid:443?security=reality"
@@ -487,19 +492,29 @@ local function refresh_result(state)
     return get(refresh_cache)
 end
 refresh_fixture = { first_entry, second_entry }
+metadata_fixture = json.object({ provider = "Тестовый провайдер", usedBytes = 2048, limitBytes = 0,
+    supportId = "sample-42", privateField = fixture_url })
 fresh = assert(handle("subscription", { url = fixture_url }))
+assert(fresh.host == fixture_host and fresh.metadata.supportId == "sample-42" and not fresh.url)
+assert(fresh.metadata.limitBytes == 0 and not fresh.metadata.privateField)
 local active_id = fresh.servers[1].id
 assert(handle("connect", { snapshot = fresh.snapshot, server = active_id }).state == "connected")
+assert(get(settings).metadata.provider == "Тестовый провайдер")
 local scheduled = refresh_result("updated")
 assert(handle("status", {}).subscription.snapshot == scheduled.snapshot)
+local public_feed = json.encode(assert(handle("status", {})).subscription)
+assert(not public_feed:find(fixture_url, 1, true) and not public_feed:find(fixture_link, 1, true))
 rejected("probe", { snapshot = fresh.snapshot, server = active_id }, "stale_snapshot")
-local recent = assert(handle("subscription", { url = fixture_url }))
+metadata_fixture.usedBytes = 4096
+local recent = assert(handle("subscription", { saved = "1" }))
+assert(json.integer(get(settings).metadata.usedBytes) == 4096 and recent.metadata.usedBytes == 4096)
 assert(handle("status", {}).subscription.snapshot == recent.snapshot)
 rejected("probe", { snapshot = scheduled.snapshot, server = active_id }, "stale_snapshot")
 assert(handle("probe", { snapshot = recent.snapshot, server = active_id }).httpCode == 204)
 clock = clock + 1800
 assert(handle("status", {}).subscription.snapshot == recent.snapshot)
 local draft = assert(handle("subscription", { url = other_url, confirmHost = other_host }))
+assert(not draft.metadata and draft.host == other_host)
 local draft_bytes = files[cache]
 order = {}
 local automatic = refresh_result("unchanged")
@@ -508,6 +523,12 @@ assert(handle("probe", { snapshot = draft.snapshot, server = draft.servers[1].id
 clock = clock + 1800
 assert(handle("status", {}).subscription.snapshot == automatic.snapshot)
 assert(refresh_result("unchanged").snapshot == automatic.snapshot and #order == 0)
+metadata_fixture.usedBytes = 8192
+assert(refresh_result("unchanged").snapshot == automatic.snapshot and #order == 0)
+assert(json.integer(get(settings).metadata.usedBytes) == 8192)
+metadata_fixture = nil
+assert(refresh_result("unchanged").snapshot == automatic.snapshot and #order == 0)
+assert(not get(settings).metadata)
 
 local saved_bytes, auto_bytes = files[settings], files[refresh_cache]
 fetch_failure = true

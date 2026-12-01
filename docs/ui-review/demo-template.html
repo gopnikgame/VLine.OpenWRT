@@ -25,6 +25,10 @@ body{margin:0;padding:clamp(8px,3vw,28px)}
 <script>
 'use strict';
 const demoUrl = 'https://subscription.example.invalid/vpn-routing-demo';
+const demoProfile = {
+  host: 'subscription.example.invalid',
+  metadata: {provider:'VPN Routing Demo',usedBytes:31 * 1024 ** 3,limitBytes:100 * 1024 ** 3,supportId:'DEMO-42'},
+};
 const demoRules = [
   {tag:'block',kind:'domain',values:['full:ads.demo.test', 'geosite:category-ads']},
   {tag:'proxy',kind:'domain',values:['full:video.demo.test']},
@@ -76,9 +80,11 @@ globalThis.fetch = async (url, options) => {
   if (options?.method !== 'POST' || !(input instanceof URLSearchParams) || input.get('token') !== 'demo')
     return jsonResponse({ok:false,error:'invalid_request'},400);
   if (action === 'status') {
-    const subscription = demoList ? {url:demoUrl,...demoList} : undefined;
+    const subscription = demoList ? {...demoProfile,...demoList} : undefined;
     return jsonResponse({ok:true,...connection(),subscription});
   }
+  if (action === 'subscription_link')
+    return demoList ? jsonResponse({ok:true,url:demoUrl}) : jsonResponse({ok:false,error:'subscription_missing'},409);
   if (action === 'settings')
     return settings();
   if (action === 'save_quic') {
@@ -121,11 +127,11 @@ globalThis.fetch = async (url, options) => {
     return settings();
   }
   if (action === 'subscription') {
-    if (input.get('url') !== demoUrl)
+    if (input.get('url') !== demoUrl && !(input.get('saved') === '1' && demoList))
       return jsonResponse({ok:false,error:'invalid_request'},400);
     demoList = {snapshot:'demo-list-' + ++snapshotVersion,servers:demoServers,routingSources:['happ','incy'],
       routingSource:demoList?.routingSource,hasManualRouting:!!routing && !routing.fromSubscription};
-    return jsonResponse({ok:true,...demoList});
+    return jsonResponse({ok:true,...demoProfile,...demoList});
   }
   if (action === 'remove_subscription') {
     if (connected)
