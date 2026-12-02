@@ -1,6 +1,6 @@
 # VPN-маршрутизация на NanoPi R3S LTS
 
-Комплект `vpn-routing-openwrt-0.3.17-1-apk-aarch64_generic.zip` содержит приложение LuCI и Xray 26.11.9 для ARM64. Понадобятся FriendlyWrt 25.12 с LuCI и uhttpd, архитектура пакетов `aarch64_generic` и рабочие модули nftables TPROXY и FIB. [Скачать комплект на GitHub](https://github.com/gopnikgame/VLine.OpenWRT/releases/tag/v0.3.17-1)
+Комплект `vpn-routing-openwrt-0.3.18-1-apk-aarch64_generic.zip` содержит приложение LuCI и Xray 26.11.9 для ARM64. Понадобятся FriendlyWrt 25.12 с LuCI и uhttpd, архитектура пакетов `aarch64_generic` и рабочие модули nftables TPROXY и FIB. [Скачать комплект на GitHub](https://github.com/gopnikgame/VLine.OpenWRT/releases/tag/v0.3.18-1)
 
 ## 1. Сверьте параметры роутера
 
@@ -48,21 +48,21 @@ apk add lua luci-base luci-lua-runtime luci-lib-nixio 'curl>=8.4.0' ca-bundle \
 
 ## 3. Установите два APK
 
-Скачайте ZIP на компьютер и сверьте SHA-256 с опубликованной на GitHub. Распакуйте ZIP, затем скопируйте весь каталог `vpn-routing-openwrt-0.3.17-1-apk-aarch64_generic` в `/tmp/` на роутере. Для SCP замените `IP_РОУТЕРА` его LAN-адресом. Ключ `-O` включает протокол SCP, который поддерживает Dropbear.
+Скачайте ZIP на компьютер и сверьте SHA-256 с опубликованной на GitHub. Распакуйте ZIP, затем скопируйте весь каталог `vpn-routing-openwrt-0.3.18-1-apk-aarch64_generic` в `/tmp/` на роутере. Для SCP замените `IP_РОУТЕРА` его LAN-адресом. Ключ `-O` включает протокол SCP, который поддерживает Dropbear.
 
 ```sh
-scp -O -r vpn-routing-openwrt-0.3.17-1-apk-aarch64_generic root@IP_РОУТЕРА:/tmp/
+scp -O -r vpn-routing-openwrt-0.3.18-1-apk-aarch64_generic root@IP_РОУТЕРА:/tmp/
 ```
 
 На роутере выполните от `root`. Команда с `--allow-untrusted` относится только к этим двум локальным файлам, проверенным по SHA-256. Репозитории и сеть в этой операции отключены.
 
 ```sh
-cd /tmp/vpn-routing-openwrt-0.3.17-1-apk-aarch64_generic &&
+cd /tmp/vpn-routing-openwrt-0.3.18-1-apk-aarch64_generic &&
 test "$(apk --print-arch)" = aarch64_generic &&
 sha256sum -c SHA256SUMS &&
 sh check-inactive.sh &&
 apk --no-network --repositories-file /dev/null --allow-untrusted add \
-    ./vpn-routing-runtime-26.11.9-r1.apk ./luci-app-vpn-routing-0.3.17-r1.apk
+    ./vpn-routing-runtime-26.11.9-r1.apk ./luci-app-vpn-routing-0.3.18-r1.apk
 ```
 
 ## 4. Проверьте первое подключение
