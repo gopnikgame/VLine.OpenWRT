@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the VPN Routing APK v3 packages for OpenWrt 25.12 x86/64."""
+"""Build the VPN Routing APK v3 packages for OpenWrt 25.12."""
 import argparse
 import io
 import os
@@ -14,7 +14,12 @@ import zipfile
 
 
 HERE = Path(__file__).resolve().parent
-ARCH = "x86_64"
+# The keys are APK architectures. The values select the pinned Xray binaries
+# shared with the IPK builder, which uses different names for ARM64 targets.
+APK_TARGETS = {
+    "x86_64": "x86_64",
+    "aarch64_generic": "aarch64_cortex-a53",
+}
 
 # apk-tools reports package script failures without stopping the file changes.
 # Run this check outside apk, including when replacing only the runtime.
@@ -120,7 +125,7 @@ def mkpkg(command, destination, root, name, version, arch, dependencies, descrip
     return path
 
 
-def build(app, destination, apk, cache, sign_key):
+def build(app, destination, apk, cache, sign_key, arch):
     if sys.platform != "linux":
         raise ValueError("Build APKs on a Linux host with the OpenWrt SDK host apk")
     destination = destination.absolute()
@@ -137,7 +142,7 @@ def build(app, destination, apk, cache, sign_key):
 
     bundle = runpy.run_path(str(HERE / "build-bundle.py"))
     app_version, app_size, app_payload, hooks = bundle["app_metadata"](bundle["read_app_ipk"](app))
-    runtime_files, executables = bundle["runtime_payload"](ARCH, cache)
+    runtime_files, executables = bundle["runtime_payload"](APK_TARGETS[arch], cache)
     ipk = runpy.run_path(str(HERE.parent / "luci" / "build-ipk.py"))
     app_dependencies = bundle["APP_DEPENDS"] + ", " + ", ".join("!" + name for name in ipk["CONFLICTS"])
     runtime_payload = ipk["archive"](runtime_files, include_dirs=True, executables=executables)
@@ -168,7 +173,7 @@ def build(app, destination, apk, cache, sign_key):
             "VPN Routing connection control and routing for LuCI.", scripts,
         )
         runtime_package = mkpkg(
-            command, staged, runtime_root, bundle["RUNTIME"], bundle["RUNTIME_VERSION"], ARCH,
+            command, staged, runtime_root, bundle["RUNTIME"], bundle["RUNTIME_VERSION"], arch,
             bundle["RUNTIME_DEPENDS"], "Passive Xray and TPROXY runtime for VPN Routing.",
         )
         precheck = staged / "check-inactive.sh"
@@ -186,11 +191,12 @@ def main():
     parser.add_argument("app_ipk", type=Path, help="trusted application IPK built by luci/build-ipk.py")
     parser.add_argument("output_dir", type=Path, help="new output directory")
     parser.add_argument("--apk", required=True, type=Path, help="OpenWrt 25.12 SDK host apk binary")
+    parser.add_argument("--arch", choices=APK_TARGETS, default="x86_64", help="target APK architecture")
     parser.add_argument("--source-dir", type=Path, help="use the pinned upstream files in this local directory")
     parser.add_argument("--sign-key", type=Path, help="optional APK signing key outside the repository")
     args = parser.parse_args()
     try:
-        build(args.app_ipk, args.output_dir, args.apk, args.source_dir, args.sign_key)
+        build(args.app_ipk, args.output_dir, args.apk, args.source_dir, args.sign_key, args.arch)
     except subprocess.CalledProcessError as exc:
         parser.exit(1, f"APK build failed with exit code {exc.returncode}\n")
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:

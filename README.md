@@ -14,6 +14,7 @@
 | 24.10.8 | `mediatek/mt7622`, включая Redmi AX6S | IPK, `aarch64_cortex-a53` |
 | 24.10.5 | Cudy WBR3000UAX v1 с ревизией `r29087-d9c5716d1d` и указанным ABI ядра | IPK, `aarch64_cortex-a53`. Для штатного объёма флеш-памяти нужен USB extroot. |
 | 25.12 | `x86/64` | APK, `x86_64` |
+| FriendlyWrt 25.12 | NanoPi R3S LTS, `rockchip/armv8` | APK, `aarch64_generic`. [Установка на NanoPi](install/NANOPI-R3S-LTS.md) |
 
 Перехват рассчитан на IPv4-трафик выбранной LAN. Перед первым подключением проверьте, что flow offload выключен и на роутере отсутствует IPv6-маршрут по умолчанию. DNS самого роутера настраивается отдельно. [Условия перехвата и рабочие проверки](luci/README.md#рабочее-подключение)
 
@@ -43,7 +44,7 @@ sh install.sh --install SHA256_МАНИФЕСТА
 
 ### OpenWrt 25.12 с apk
 
-Сборка выполняется на Linux с хостовым `apk` из SDK или ImageBuilder OpenWrt 25.12 для x86/64. Понадобятся оба пакета из комплекта и `check-inactive.sh`. Сверьте контрольные суммы, установите системные зависимости из репозитория своей сборки OpenWrt и выполняйте установку по инструкции. [Команды сборки, проверки подписи и установки APK](install/README.md#openwrt-2512--apk-для-x8664)
+В [релизах](https://github.com/gopnikgame/VLine.OpenWRT/releases) доступны APK-комплекты для `x86_64` и `aarch64_generic`. Понадобятся оба пакета из комплекта и `check-inactive.sh`. Для самостоятельной сборки используйте Linux с хостовым `apk` из SDK или ImageBuilder OpenWrt 25.12. [Команды сборки и установки APK](install/README.md#openwrt-2512--apk)
 
 ## Первое подключение
 

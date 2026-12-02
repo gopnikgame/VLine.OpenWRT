@@ -43,19 +43,19 @@ HWID создаётся на устройстве и хранится в `/etc/v
 
 На роутере с уже проверенными `/usr/bin/xray`, `/usr/bin/tproxy-manager.sh` и `/usr/bin/vless2json.sh` сборщик принимает `--reuse-runtime`. Такой комплект содержит только пакет LuCI. Установщик проверяет все три SHA-256 на роутере и использует существующие файлы.
 
-## OpenWrt 25.12 · APK для x86/64
+## OpenWrt 25.12 · APK
 
 На Linux с Python 3.9 или новее укажите хостовый `apk` из SDK или ImageBuilder OpenWrt 25.12. Для сборки от обычного пользователя нужен `fakeroot`. Создайте родительский каталог заранее. Сборщик создаст `vpn-routing-apk` после успешной сборки обоих пакетов. [Сборка пакетов в OpenWrt](https://github.com/openwrt/openwrt/blob/v25.12.6/include/package-pack.mk)
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
 python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.3.17-1_all.ipk vpn-routing-apk \
-    --apk /path/to/sdk/staging_dir/host/bin/apk --source-dir /path/to/pinned-sources
+    --apk /path/to/sdk/staging_dir/host/bin/apk --arch x86_64 --source-dir /path/to/pinned-sources
 ```
 
-Сборщик упаковывает проверенное содержимое LuCI как `noarch` и использует тот же набор закреплённых исходников, что и IPK для `x86_64`. Без `--source-dir` сборщик загрузит их из закреплённых источников.
+Сборщик упаковывает LuCI как `noarch` и добавляет Xray для выбранной архитектуры. Для NanoPi R3S LTS укажите `--arch aarch64_generic`. Без `--source-dir` сборщик загрузит материалы из закреплённых источников.
 
-Передайте каталог и контрольные суммы по доверенному каналу. Проверьте через `ubus call system board`, что на роутере OpenWrt 25.12 с LuCI и uhttpd, а `apk --print-arch` возвращает `x86_64`. Если требуются системные зависимости, установите их из штатных подписанных репозиториев этой сборки.
+Передайте каталог и контрольные суммы по доверенному каналу. Проверьте через `ubus call system board`, что на роутере OpenWrt 25.12 с LuCI и uhttpd. Вывод `apk --print-arch` должен совпасть с архитектурой комплекта. Устанавливайте системные зависимости из штатных подписанных репозиториев этой сборки. Для FriendlyWrt следуйте [инструкции NanoPi R3S LTS](NANOPI-R3S-LTS.md).
 
 ```sh
 apk update &&
