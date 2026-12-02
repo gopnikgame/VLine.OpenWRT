@@ -3,6 +3,7 @@ local dispatcher = require("luci.dispatcher")
 
 local directory = "/usr/lib/vpn-routing/"
 local body_limit = 96 * 1024
+local routing_link_limit = 88 * 1024
 local policy_limit = 16 * 1024
 local fields = { token = true, source = true, headers = true, policy = true, profile = true }
 
@@ -110,6 +111,7 @@ local actions = {
     remove_subscription = {},
     save_reserve = { name = 160, link = 8192, snapshot = 128 },
     remove_reserve = { snapshot = 128 },
+    save_reserve_routing = { snapshot = 128, routingLink = routing_link_limit },
     save_failover = { enabled = 1, snapshot = 128, revision = 128, servers = 515, autoReturn = 1 },
     connect = { server = 128, snapshot = 128, activeServer = 128, routingSource = 12 },
     disconnect = {},
@@ -145,7 +147,9 @@ local failures = {
     dns_check_failed = 502, dns_apply_failed = 502, dns_rollback_failed = 500,
 }
 
-local text_fields = { url = true, sources = true, address = true, name = true, link = true, servers = true }
+local text_fields = {
+    url = true, sources = true, address = true, name = true, link = true, servers = true, routingLink = true,
+}
 
 local function action_form(params, action)
     local required = actions[action]
@@ -167,7 +171,7 @@ local function action_form(params, action)
     end
     for key, limit in pairs(required) do
         local value = params[key]
-        local optional = key == "activeServer" or key == "routingSource" or key == "bootstrap"
+        local optional = key == "activeServer" or key == "routingSource" or key == "bootstrap" or key == "routingLink"
             or (key == "snapshot" and action == "save_reserve")
             or (key == "revision" and action == "save_failover")
         local omitted = optional and value == nil
@@ -223,6 +227,7 @@ return {
     remove_subscription = function() return connection("remove_subscription") end,
     save_reserve = function() return connection("save_reserve") end,
     remove_reserve = function() return connection("remove_reserve") end,
+    save_reserve_routing = function() return connection("save_reserve_routing") end,
     save_failover = function() return connection("save_failover") end,
     probe = function() return connection("probe") end,
     connect = function() return connection("connect") end,

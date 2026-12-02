@@ -265,7 +265,10 @@ local function parse_profile(source, headers, policy, read_incy, fetch)
             fail("local INCY profile is empty, unreadable or too large")
         end
     end
-    return decode_object(input, "routing profile")
+    local profile = decode_object(input, "routing profile")
+    -- Happ's builders emit both the JSON boolean and the documented string.
+    if source == "happ" and profile.GlobalProxy == true then profile.GlobalProxy = "true" end
+    return profile
 end
 
 local PROFILE_KEYS = {

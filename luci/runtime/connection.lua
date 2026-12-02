@@ -9,9 +9,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local failover_path = root .. "/failover-health.json"
     local cache_lifetime = 1800
     local recovery_delay = 45
-    local settings_limit = 64 * 1024
+    local settings_limit = 128 * 1024
     local policy_limit = 128 * 1024
-    local routing_update_limit = 224 * 1024
+    local routing_update_limit = policy_limit + settings_limit + 1024
     local failover_limit = 4
     local failure_threshold = 3
     local recovery_threshold = 3
@@ -195,6 +195,12 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             and capture.inspect(operation.scope, dir) == "active" and guard.inspect(operation.scope, dir) == "active"
     end
 
+    local function active_reserve_routing(previous)
+        if previous and previous.activeSource == "reserve" and previous.reserve then
+            return previous.reserve.routing
+        end
+    end
+
     local function settings_action(dir, action, params, operation, previous)
         local locked = operation or (previous and previous.resume) or guard.inspect(nil, dir) == "conflict"
         if locked and action ~= "settings" then return nil, "settings_busy" end
@@ -230,13 +236,15 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             end
         end
         local routing_status = json.object({ state = locked and "unverified" or "inactive" })
-        local asset_dir = config.routing and routing.asset_path(config.routing)
+        local reserve_routing = active_reserve_routing(previous)
+        local profile = reserve_routing or config.routing
+        local asset_dir = profile and routing.asset_path(profile)
         if connection_ready(dir, operation, previous, asset_dir)
-            and service.routing_matches(config.routing and config.routing.rules, operation.healthPort) then
-            if config.routing then
+            and service.routing_matches(profile and profile.rules, operation.healthPort) then
+            if profile then
                 routing_status.state = "applied"
-                routing_status.counts, routing_status.rules = routing.summary(config.routing)
-                routing_status.domainStrategy = config.routing.rules.domainStrategy
+                routing_status.counts, routing_status.rules = routing.summary(profile)
+                routing_status.domainStrategy = profile.rules.domainStrategy
             else
                 routing_status.state = "default"
             end
@@ -244,8 +252,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return {
             editable = not locked, capture = config.capture, networks = networks, hwid = device.get(),
             visionUdp443 = config.value.visionUdp443 == true,
-            routing = config.routing and json.object({ source = config.routing.source,
-                managedGeo = asset_dir and true or nil, fromSubscription = config.binding and true or nil }) or nil,
+            routing = profile and json.object({ source = profile.source, managedGeo = asset_dir and true or nil,
+                fromSubscription = not reserve_routing and config.binding and true or nil,
+                fromReserve = reserve_routing and true or nil }) or nil,
             routingStatus = routing_status,
         }
     end
@@ -368,6 +377,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 or not reserve.id:match("^reserve%-%x+$") or #reserve.id ~= 40 then return nil, "storage_error" end
             local parsed = subscription.parse_reserve(reserve.name, reserve.link)
             if not parsed or parsed.name ~= reserve.name or parsed.link ~= reserve.link then return nil, "storage_error" end
+            if reserve.routing ~= nil and (not routing.validate(reserve.routing) or reserve.routing.source ~= "happ") then
+                return nil, "storage_error"
+            end
         end
         local selected = value.url or value.activeSource == "reserve"
         if (value.activeSource ~= nil and (value.activeSource ~= "reserve" or not value.reserve))
@@ -381,10 +393,13 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return value
     end
 
+    local function reserve_server(reserve)
+        return { id = reserve.id, name = reserve.name, link = reserve.link, source = "reserve", routing = reserve.routing }
+    end
+
     local function selected_server(previous)
         if previous and previous.activeSource == "reserve" then
-            local reserve = previous.reserve
-            return { id = reserve.id, name = reserve.name, link = reserve.link, source = "reserve" }
+            return reserve_server(previous.reserve)
         elseif previous and previous.url then
             return { id = previous.serverId, name = previous.serverName, link = previous.link,
                 url = previous.url, sourceHost = previous.sourceHost }
@@ -590,7 +605,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local function select_server(params, hosts, previous)
         local reserve = previous and previous.reserve
         if reserve and reserve.id == params.snapshot and reserve.id == params.server then
-            return { id = reserve.id, name = reserve.name, link = reserve.link, source = "reserve" }
+            return reserve_server(reserve)
         end
         local manual, automatic, err = snapshots(previous)
         local current = automatic or manual
@@ -643,7 +658,10 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local reserve = previous and previous.reserve
         result.hasSavedSubscription = previous ~= nil and previous.url ~= nil
         result.hasSubscription = result.hasSavedSubscription or platform.lstat(cache_path) ~= nil
-        if reserve then result.reserve = json.object({ id = reserve.id, name = reserve.name, snapshot = reserve.id }) end
+        if reserve then
+            result.reserve = json.object({ id = reserve.id, name = reserve.name, snapshot = reserve.id,
+                hasRouting = reserve.routing and true or nil })
+        end
         result.failover = public_failover(previous)
         return result
     end
@@ -790,12 +808,22 @@ return function(json, platform, core, subscription, probe, capture, service, rou
 
         local adding = action == "save_reserve"
         if params.snapshot ~= (reserve and reserve.id) or (not reserve and not adding) then return nil, "stale_snapshot" end
-        if adding then
+        if action == "save_reserve_routing" then
+            local profile, err
+            if params.routingLink ~= nil then
+                if not platform.xray_check_allowed() then return nil, "memory_pressure" end
+                profile, err = routing.import_happ(params.routingLink, dir, service.validate_routing)
+                if not profile then return nil, err end
+            end
+            reserve.routing = profile
+            if not save(settings_path, previous, true) then return nil, "storage_error" end
+        elseif adding then
             local parsed, err = subscription.parse_reserve(params.name, params.link)
             if not parsed then return nil, err end
             local id = platform.random_hex(16)
             if not id or not platform.private_dir(platform.config_dir) then return nil, "storage_error" end
             parsed.id = "reserve-" .. id
+            if reserve and parsed.link == reserve.link then parsed.routing = reserve.routing end
             previous = previous or {}
             previous.reserve = json.object(parsed)
             if not save(settings_path, previous, true) then return nil, "storage_error" end
@@ -870,14 +898,15 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return probe.head(port, service.control_user, password, alternate, dir)
     end
 
-    local function prepare(dir, config, link, precheck, outbound)
+    local function prepare(dir, config, server, precheck, outbound)
         local routes, err, asset_dir
-        if config.routing then
-            routes, err, asset_dir = routing.configure(config.routing, dir)
+        local profile = server.routing or config.routing
+        if profile then
+            routes, err, asset_dir = routing.configure(profile, dir)
             if not routes then return nil, err end
         end
         if not outbound then
-            outbound, err = probe.outbound(dir, link, config.value.visionUdp443)
+            outbound, err = probe.outbound(dir, server.link, config.value.visionUdp443)
             if not outbound then return nil, err end
         end
         if precheck then
@@ -901,7 +930,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if guarded ~= (restore_generation and "active" or "absent") then return nil, "guard_conflict" end
         local candidate, validation_error = replacement
         if not candidate then
-            candidate, validation_error = prepare(dir, config, server.link)
+            candidate, validation_error = prepare(dir, config, server)
             if not candidate then return nil, validation_error end
         end
         local generation = restore_generation or platform.random_hex(16)
@@ -1032,7 +1061,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local scope, scope_error = saved_scope(previous)
         if not scope then return nil, scope_error end
         config.capture = scope
-        local candidate, validation_error = prepare(dir, config, server.link, true, outbound)
+        local candidate, validation_error = prepare(dir, config, server, true, outbound)
         if not candidate then return nil, validation_error end
         local stopped, stop_error = stop_under_guard(dir, scope, operation)
         if not stopped then return nil, stop_error end
@@ -1087,7 +1116,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if entry.source == "reserve" then
             local reserve = previous.reserve
             if reserve and reserve.id == entry.id then
-                return { source = "reserve", id = reserve.id, name = reserve.name, link = reserve.link }
+                return reserve_server(reserve)
             end
         elseif entry.available and subscription.permitted(previous.url, config.hosts, previous.sourceHost) then
             return { id = entry.id, name = entry.name, link = entry.link, url = previous.url,
@@ -1141,7 +1170,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if not save(failover_path, health) then return nil, "storage_error" end
         for _, item in ipairs(candidates) do
             local server = item.server
-            local candidate, err = prepare(dir, config, server.link)
+            local candidate, err = prepare(dir, config, server)
             if candidate then
                 local connected, committed
                 connected, err, committed = connect(dir, config, server, previous, previous.generation, candidate, true)
@@ -1152,7 +1181,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 if committed then return nil, err end
             end
             if err ~= "check_failed" and err ~= "invalid_server" and err ~= "apply_failed"
-                and err ~= "routing_check_failed" then
+                and err ~= "routing_check_failed" and not (server.routing and err == "routing_assets") then
                 return nil, err
             end
         end
@@ -1250,11 +1279,12 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 if saved_error or not checked then return nil, "rollback_failed" end
                 local config = policy()
                 if not config then return nil, "rollback_failed" end
-                local assets = config.routing and routing.asset_path(config.routing)
+                local profile = active_reserve_routing(checked) or config.routing
+                local assets = profile and routing.asset_path(profile)
                 local ready = unchanged_intent and operation and operation.serverId == selected_server(checked).id
                     and (operation.visionUdp443 == true) == (config.value.visionUdp443 == true)
                     and connection_ready(dir, operation, checked, assets)
-                    and service.routing_matches(config.routing and config.routing.rules, operation.healthPort)
+                    and service.routing_matches(profile and profile.rules, operation.healthPort)
                 if not ready then
                     if operation and not cleanup(dir, operation) then return nil, "rollback_failed" end
                     local plan = checked.failover
@@ -1390,7 +1420,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if action == "failover_tick" then return failover_tick(dir, operation, previous) end
             if action == "disconnect" then return disconnect(dir, operation, previous) end
             if action == "remove_subscription" then return remove_subscription(dir, operation, previous) end
-            if action == "save_reserve" or action == "remove_reserve" then
+            if action == "save_reserve" or action == "remove_reserve" or action == "save_reserve_routing" then
                 return reserve_action(dir, action, params, operation, previous)
             end
             if action == "refresh_subscription" then return refresh_subscription(dir, operation, previous) end

@@ -73,6 +73,7 @@ test('Happ preview keeps source, group order and match kinds separate', (t) => {
     const result = run({ headers });
     const candidate = accepted(result);
     assert.equal(run({ headers }).stdout, result.stdout);
+    assert.equal(run({ headers: 'routing: ' + happ({ ...profile, GlobalProxy: true }) }).stdout, result.stdout);
     assert.match(result.stderr, /candidate only.*IPIfNonMatch.*fallback=first-outbound:proxy/);
     assert.deepEqual(Object.keys(candidate), ['routing']);
     assert.deepEqual(Object.keys(candidate.routing), ['domainStrategy', 'rules']);
@@ -135,7 +136,7 @@ test('JSON shape, duplicates, escapes and unsupported policies fail closed', (t)
         ['{"Name":"' + 'a'.repeat(4) + '","bad":0e}', /invalid JSON object/],
         ['{"Name":' + '['.repeat(25) + '0' + ']'.repeat(25) + '}', /invalid JSON object/],
         [{ ...profile, GlobalProxy: 'false' }, /GlobalProxy/],
-        [{ ...profile, GlobalProxy: true }, /GlobalProxy/],
+        [{ ...profile, GlobalProxy: false }, /GlobalProxy/],
         [{ ...profile, RouteOrder: 'direct-proxy-block' }, /RouteOrder/],
         [{ ...profile, DomainStrategy: 'IPOnDemand' }, /DomainStrategy/],
         [{ ...profile, FakeDNS: 'true' }, /FakeDNS/],

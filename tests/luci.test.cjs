@@ -74,6 +74,10 @@ const luaHarness = [
     '                        name = params.name, snapshot = "reserve-fixture" }) }',
     '                end',
     '                if action == "remove_reserve" then return { state = "disconnected" } end',
+    '                if action == "save_reserve_routing" then',
+    '                    return { state = "disconnected", reserve = json.object({ id = params.snapshot,',
+    '                        name = "Fixture", snapshot = params.snapshot, hasRouting = params.routingLink and true or nil }) }',
+    '                end',
     '                if action == "save_failover" then',
     '                    for key, value in pairs(fixture.expectedParams) do assert(params[key] == value) end',
     '                    return { state = "disconnected", failover = json.object({ enabled = params.enabled == "1",',
@@ -396,6 +400,25 @@ test('LuCI passes an optional, normalized DNS confirmation only for subscription
         ['outside.example.test', 'second.example.test']]) {
         assert.deepEqual(call({ ...params, confirmHost }, { method }), [400, { ok: false, error: 'invalid_request' }]);
     }
+});
+
+test('LuCI binds the Happ import and removal to an authenticated reserve snapshot', (t) => {
+    const call = fixtures(t);
+    const method = 'save_reserve_routing';
+    const snapshot = 'reserve-fixture';
+    const reserve = { id: snapshot, name: 'Fixture', snapshot };
+    const params = { token, snapshot, routingLink: 'happ://routing/add/Zm9vPw==' };
+    assert.deepEqual(call(params, { method }),
+        [200, { ok: true, state: 'disconnected', reserve: { ...reserve, hasRouting: true } }]);
+    assert.deepEqual(call({ token, snapshot }, { method }), [200, { ok: true, state: 'disconnected', reserve }]);
+    assert.equal(call(params, { method, context: { authuser: 'operator' }, noParse: true })[0], 403);
+    assert.equal(call({ ...params, token: 'wrong' }, { method })[0], 403);
+    assert.equal(call(params, { method, env: { REQUEST_METHOD: 'GET' }, noParse: true })[0], 405);
+    assert.equal(call({ token, routingLink: params.routingLink }, { method })[0], 400);
+    assert.equal(call({ ...params, routingLink: '' }, { method })[0], 400);
+    assert.equal(call({ ...params, routingLink: 'A'.repeat(88 * 1024 + 1) }, { method })[0], 400);
+    assert.equal(call(params, { method, env: { CONTENT_LENGTH: '300000' }, noParse: true })[0], 413);
+    assert.deepEqual(call(params, { method, failure: 'routing_invalid' }), [422, { ok: false, error: 'routing_invalid' }]);
 });
 
 test('LuCI requires authentication to reveal or refresh a saved subscription without its URL', (t) => {

@@ -156,6 +156,7 @@ local function fixture()
     }
     local service = {
         control_user = "vpn-routing", available = function() return true end,
+        health_password = function() return "synthetic" end,
         inspect = function() return e.running and "ready" or "absent" end,
         can_start = function() return not e.running end,
         routing_matches = function(routes) return json.equal(e.active_routes, routes) end,
@@ -179,8 +180,10 @@ local function fixture()
         outbound = function(_, link) return { tag = "proxy", link = link } end,
         check = function() return { result = "response", httpCode = 204, elapsedMs = 1 } end,
         head = function()
-            assert(e.running and not e.captured)
-            return { result = "response", httpCode = e.fail_head_for and direct_name(e.active_routes) == e.fail_head_for and 503 or 204, elapsedMs = 1 }
+            assert(e.running)
+            local failed = (e.fail_head_for and direct_name(e.active_routes) == e.fail_head_for)
+                or (e.fail_link and e.active_link == e.fail_link)
+            return { result = "response", httpCode = failed and 503 or 204, elapsedMs = 1 }
         end,
     }
     local geodata = {
@@ -196,7 +199,7 @@ local function fixture()
             return json.object({ managed = true, geoip = string.rep("a", 64), geosite = string.rep("b", 64) })
         end,
         store = function() return true end,
-        verify = function() return "/synthetic-assets" end,
+        verify = function() if not e.missing_assets then return "/synthetic-assets" end end,
         asset_path = function() return "/synthetic-assets" end,
     }
     local routing = dofile("luci/runtime/routing.lua")(json, platform, core, geodata)
@@ -335,6 +338,89 @@ do
     e:response({ "incy" }, profile("second"))
     assert(e.handle("refresh_subscription", {}))
     assert(e.files[POLICY] == policy and e.profile_fetches == 0 and direct_name(e.active_routes) == "domain:manual.example.test")
+end
+
+-- A standalone profile survives restore and leaves subscription routing independent.
+do
+    local e = fixture()
+    local reserve = assert(e.handle("save_reserve", { name = "Standalone", link = LINK .. "#Fixture" })).reserve
+    local params = { snapshot = reserve.snapshot, server = reserve.id }
+    local encoded = base64(profile("standalone"):gsub('"true"', 'true'))
+    local urlsafe = encoded:gsub("%+", "-"):gsub("/", "_"):gsub("=+$", "")
+    assert(e.handle("save_reserve_routing", { snapshot = reserve.snapshot, routingLink = urlsafe }).reserve.hasRouting)
+    local old = e.files[SETTINGS]
+    assert(not old:find(encoded, 1, true) and not e.files[POLICY] and e.subscription_fetches == 0)
+    for _, bad in ipairs({ "happ://routing/off", "https://example.test/profile", "A==", "YWJj\nZA==" }) do
+        e:reject("save_reserve_routing", { snapshot = reserve.snapshot, routingLink = bad }, "routing_invalid")
+        assert(e.files[SETTINGS] == old)
+    end
+    e:reject("save_reserve_routing", { snapshot = "old-snapshot", routingLink = encoded }, "stale_snapshot")
+    assert(e.handle("probe", params).httpCode == 204)
+    assert(e.handle("connect", params).state == "connected")
+    assert(direct_name(e.active_routes) == "domain:standalone.example.test")
+    local settings = assert(e.handle("settings", {}))
+    assert(settings.routing.fromReserve and not settings.routing.fromSubscription and settings.routingStatus.state == "applied")
+    e:reject("save_reserve_routing", { snapshot = reserve.snapshot }, "reserve_busy")
+    e.files[JOURNAL], e.running, e.captured, e.guarded = nil, false, false, false
+    e:reload_backend()
+    assert(e.handle("restore", {}).state == "connected" and direct_name(e.active_routes) == "domain:standalone.example.test")
+    assert(e.handle("disconnect", {}).state == "disconnected")
+    assert(not e.handle("save_reserve_routing", { snapshot = reserve.snapshot }).reserve.hasRouting)
+    assert(e.handle("connect", params).state == "connected" and e.active_routes == nil)
+    assert(e.subscription_fetches == 0)
+end
+
+do
+    local e = fixture()
+    e:response({ "happ" }, profile("subscription"))
+    e:load()
+    local primary = assert(e:connect())
+    local before = e.files[POLICY]
+    local reserve = e.handle("save_reserve", { name = "Standalone", link = LINK:gsub("node%.", "reserve.") }).reserve
+    local routing_link = " happ://routing/add/" .. base64(profile("standalone")) .. "\n"
+    assert(e.handle("save_reserve_routing", { snapshot = reserve.snapshot, routingLink = routing_link }).reserve.hasRouting)
+    assert(direct_name(e.active_routes) == "domain:subscription.example.test" and e.files[POLICY] == before)
+    local switch = { server = reserve.id, snapshot = reserve.snapshot, activeServer = primary.serverId }
+    e.fail_head_for = "domain:standalone.example.test"
+    e:reject("connect", switch, "check_failed")
+    assert(direct_name(e.active_routes) == "domain:subscription.example.test" and e.files[POLICY] == before)
+    e.fail_head_for = nil
+    assert(e.handle("connect", switch).activeSource == "reserve")
+    assert(direct_name(e.active_routes) == "domain:standalone.example.test" and e.files[POLICY] == before)
+    e:response({ "happ" }, profile("updated"))
+    assert(e.handle("refresh_subscription", {}))
+    assert(direct_name(e.active_routes) == "domain:standalone.example.test")
+    local status = assert(e.handle("status", {}))
+    assert(e.handle("connect", { server = status.subscription.servers[1].id,
+        snapshot = status.subscription.snapshot, activeServer = reserve.id }).activeSource == "subscription")
+    assert(direct_name(e.active_routes) == "domain:updated.example.test")
+    assert(e.handle("settings", {}).routing.fromSubscription)
+    assert(e.handle("save_failover", { enabled = "1", autoReturn = "1", snapshot = status.subscription.snapshot,
+        servers = status.subscription.servers[1].id .. " " .. reserve.id }))
+    e.fail_head_for = "domain:updated.example.test"
+    for _ = 1, 3 do assert(e.handle("failover_tick", {})) end
+    assert(direct_name(e.active_routes) == "domain:standalone.example.test" and e.handle("settings", {}).routing.fromReserve)
+    e.fail_head_for = nil
+    for _ = 1, 3 do assert(e.handle("failover_tick", {})) end
+    assert(direct_name(e.active_routes) == "domain:updated.example.test" and e.handle("settings", {}).routing.fromSubscription)
+end
+
+-- A lost standalone DAT pair cannot prevent failover to a third server.
+do
+    local e = fixture()
+    e:response({ "happ" }, profile("subscription"))
+    e.responses[SUB].body = e.responses[SUB].body .. "\n" .. LINK:gsub("node%.", "third.") .. "#Third"
+    local list = e:load()
+    assert(e:connect())
+    local reserve = e.handle("save_reserve", { name = "Standalone", link = LINK:gsub("node%.", "reserve.") }).reserve
+    assert(e.handle("save_reserve_routing", { snapshot = reserve.snapshot, routingLink = base64(profile("with-dat", true)) }))
+    assert(e.handle("save_failover", { enabled = "1", autoReturn = "0", snapshot = list.snapshot,
+        servers = table.concat({ list.servers[1].id, reserve.id, list.servers[2].id }, " ") }))
+    e.fail_link, e.missing_assets = LINK, true
+    for _ = 1, 3 do assert(e.handle("failover_tick", {})) end
+    local status = e.handle("status", {})
+    assert(status.state == "connected" and status.activeSource == "subscription" and status.serverName == "Third")
+    assert(e.guarded and direct_name(e.active_routes) == "domain:subscription.example.test")
 end
 
 -- Validation and download failures retain the accepted profile, runtime and server snapshot.

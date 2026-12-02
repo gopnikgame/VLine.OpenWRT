@@ -143,6 +143,22 @@ return function(json, platform, core, geodata)
         return profile
     end
 
+    local function import_happ(link, dir, validate_routing)
+        if type(link) ~= "string" or #link > core.headers_limit then return nil, "routing_invalid" end
+        link = link:match("^%s*(.-)%s*$")
+        local payload = link:match("^happ://routing/onadd/(.+)$")
+            or link:match("^happ://routing/add/(.+)$") or link
+        if not payload:match("^[A-Za-z0-9+/_%-]+=*$") then return nil, "routing_invalid" end
+        payload = payload:gsub("-", "+"):gsub("_", "/")
+        if not payload:find("=", 1, true) then
+            payload = payload .. string.rep("=", (4 - #payload % 4) % 4)
+        end
+        return import({
+            source = "happ", headers = "routing: happ://routing/onadd/" .. payload,
+            policy = json.encode(json.object({ inboundTag = INBOUND, routeOrder = core.order })),
+        }, dir, validate_routing)
+    end
+
     local function asset_path(profile)
         return profile and profile.geo and geodata and geodata.asset_path(profile.geo) or nil
     end
@@ -162,7 +178,8 @@ return function(json, platform, core, geodata)
     end
 
     return {
-        compile = compile, import = import, validate = validate, configure = configure, summary = summary,
+        compile = compile, import = import, import_happ = import_happ,
+        validate = validate, configure = configure, summary = summary,
         asset_path = asset_path,
     }
 end

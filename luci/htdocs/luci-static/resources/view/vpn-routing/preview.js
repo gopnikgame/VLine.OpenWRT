@@ -3,6 +3,7 @@
 
 const PREFIX = 'vpn-routing-';
 const SOURCE_LIMIT = 32;
+const HAPP_LINK_LIMIT = 88 * 1024;
 const GROUPS = [
 	{ tag: 'block', title: 'Блокировка' },
 	{ tag: 'proxy', title: 'Через VPN' },
@@ -392,16 +393,16 @@ function connectionPanel() {
 			E('div', { class: 'vpn-routing-actions' }, [revealLink, replaceLink, removeSubscription]), storedLink, linkFeedback,
 		]),
 	]);
-	const reserveName = field('reserve-name', 'Название сервера', { placeholder: 'Мой резерв' });
+	const reserveName = field('reserve-name', 'Название сервера', { placeholder: 'Мой сервер' });
 	reserveName.input.required = true;
 	reserveName.input.maxLength = 160;
 	const reserveLink = field('reserve-link', 'Ссылка VLESS', { type: 'password', placeholder: 'vless://…' });
 	reserveLink.input.required = true;
 	reserveLink.input.maxLength = 8192;
-	const saveReserve = text('button', 'vpn-routing-button', 'Сохранить резерв', {
+	const saveReserve = text('button', 'vpn-routing-button', 'Сохранить сервер', {
 		id: PREFIX + 'save-reserve', type: 'submit', disabled: '',
 	});
-	const removeReserve = text('button', 'vpn-routing-button', 'Удалить резерв', {
+	const removeReserve = text('button', 'vpn-routing-button', 'Удалить сервер', {
 		id: PREFIX + 'remove-reserve', type: 'button', hidden: '',
 	});
 	const reserveHint = text('p', 'vpn-routing-hint', '');
@@ -413,8 +414,25 @@ function connectionPanel() {
 		reserveHint, reserveName.node, reserveLink.node,
 		E('div', { class: 'vpn-routing-actions' }, [saveReserve, removeReserve]), reserveStatus,
 	]);
+	const reserveRouting = field('reserve-routing', 'Маршрутизация Happ', {
+		rows: 2, placeholder: 'happ://routing/onadd/…', help: 'Вставьте ссылку Happ или Base64 профиля для этого сервера.',
+	});
+	reserveRouting.input.maxLength = HAPP_LINK_LIMIT;
+	const saveReserveRouting = text('button', 'vpn-routing-button', 'Сохранить правила', {
+		id: PREFIX + 'save-reserve-routing', type: 'submit', disabled: '',
+	});
+	const removeReserveRouting = text('button', 'vpn-routing-button', 'Удалить правила', {
+		id: PREFIX + 'remove-reserve-routing', type: 'button', hidden: '',
+	});
+	const reserveRoutingStatus = text('p', 'vpn-routing-hint', '', {
+		id: PREFIX + 'reserve-routing-status', role: 'status', 'aria-atomic': 'true',
+	});
+	const reserveRoutingForm = E('form', { class: 'vpn-routing-advanced-body vpn-routing-connection-form', hidden: '',
+		'aria-label': 'Правила сервера по ссылке' }, [
+		reserveRouting.node, E('div', { class: 'vpn-routing-actions' }, [saveReserveRouting, removeReserveRouting]), reserveRoutingStatus,
+	]);
 	const reserveEditor = E('details', { class: 'vpn-routing-advanced' }, [
-		text('summary', '', 'Резерв VLESS', { id: PREFIX + 'reserve-title' }), reserveForm,
+		text('summary', '', 'Сервер по ссылке VLESS', { id: PREFIX + 'reserve-title' }), reserveForm, reserveRoutingForm,
 	]);
 	const failover = failoverPanel(values => requestConnection('save_failover', values));
 	const checkAll = text('button', 'vpn-routing-button', 'Проверить все', {
@@ -499,7 +517,7 @@ function connectionPanel() {
 		hwid_rejected: 'Сервис подписки отклонил HWID роутера. Проверьте ссылку или обратитесь в поддержку.',
 		hwid_unavailable: 'HWID роутера недоступен. Проверьте идентификатор во вкладке «Настройки».',
 		subscription_busy: 'Сначала отключите VPN Routing, чтобы изменить подписку.',
-		reserve_busy: 'Выберите сервер подписки или отключите VPN Routing, чтобы изменить резерв.',
+		reserve_busy: 'Отключите VPN Routing или переключитесь на другой сервер, чтобы изменить ссылку или правила Happ.',
 		invalid_reserve_name: 'Укажите короткое название без ссылок и ключей.',
 		failover_invalid: 'Проверьте основной сервер и порядок резервов.',
 		failover_unavailable: 'Подключитесь через сохранённую подписку и повторите настройку авторезерва.',
@@ -523,12 +541,13 @@ function connectionPanel() {
 		routing_choice_required: 'Подписка содержит несколько форматов правил. Выберите Happ или INCY.',
 		routing_missing: 'Выбранные правила отсутствуют в подписке. Получите серверы заново и проверьте источник.',
 		routing_ambiguous: 'Подписка содержит разные профили одного формата. Уточните профиль у поставщика.',
-		routing_invalid: 'Правила подписки не прошли проверку. Прежние правила сохранены.',
+		routing_invalid: 'Профиль маршрутизации не прошёл проверку. Прежние правила сохранены.',
 		routing_download: 'Не удалось загрузить профиль правил. Повторите подключение позже.',
 		routing_assets_download: 'Не удалось скачать базы маршрутизации. Прежние правила сохранены.',
 		routing_assets_invalid: 'Базы маршрутизации не прошли проверку. Прежние правила сохранены.',
 		routing_assets: 'Проверьте сохранённые базы маршрутизации на роутере.',
-		routing_check_failed: 'Xray отклонил правила подписки. Прежние правила сохранены.',
+		routing_check_failed: 'Xray отклонил правила маршрутизации. Прежние правила сохранены.',
+		too_large: 'Профиль слишком большой для импорта.',
 	}));
 
 	function switching() {
@@ -582,8 +601,16 @@ function connectionPanel() {
 		removeReserve.hidden = !reserve;
 		removeReserve.disabled = saveReserve.disabled;
 		reserveHint.textContent = reserveLocked ? failures.get('reserve_busy')
-			: reserve ? 'При замене резерва вставьте ссылку заново.'
-			: 'Сохранённый резерв можно выбрать в списке серверов.';
+			: reserve ? 'Чтобы заменить сервер, вставьте новую ссылку VLESS.'
+			: 'Добавьте сервер VLESS для подключения без подписки или для авторезерва.';
+		reserveRoutingForm.hidden = !reserve;
+		reserveRouting.input.readOnly = busy || reserveLocked;
+		reserveRouting.description.textContent = reserve?.hasRouting
+			? 'Профиль Happ сохранён для этого сервера.'
+			: 'Вставьте ссылку Happ или Base64 профиля для этого сервера.';
+		saveReserveRouting.disabled = saveReserve.disabled || !reserve;
+		removeReserveRouting.hidden = !reserve?.hasRouting;
+		removeReserveRouting.disabled = saveReserveRouting.disabled;
 		check.hidden = !rows.size;
 		check.disabled = busy || !rows.has(selected);
 		checkAll.disabled = scan ? scan.cancelled : busy || !rows.size;
@@ -616,7 +643,7 @@ function connectionPanel() {
 			: restoring ? 'Восстановление подключения' : 'Отключено';
 		setStatus(status, connected ? 'ready' : restoring ? 'busy' : confirmed && !degraded ? 'idle' : 'error',
 			confirmed ? label : 'Статус не подтверждён');
-		serverName.textContent = connected ? (connection.activeSource === 'reserve' ? 'Активный резерв — ' : 'Активный сервер — ') + connection.serverName
+		serverName.textContent = connected ? 'Активный сервер — ' + connection.serverName
 			: degraded || restoring ? 'Последний сервер — ' + connection.serverName : '';
 		serverName.hidden = !serverName.textContent;
 		const plan = confirmed && connection.failover;
@@ -653,7 +680,7 @@ function connectionPanel() {
 			const name = text('bdi', 'vpn-routing-server-name', server.name, { id: PREFIX + 'name-' + server.id });
 			const result = text('span', 'vpn-routing-server-result', 'Не проверен', { id: PREFIX + 'head-' + server.id });
 			const badge = text('span', 'vpn-routing-server-active', 'Активный', { id: PREFIX + 'active-' + server.id, hidden: '' });
-			const source = server === reserve ? text('span', 'vpn-routing-server-source', 'Резерв', { id: PREFIX + 'source-' + server.id }) : null;
+			const source = server === reserve ? text('span', 'vpn-routing-server-source', 'По ссылке', { id: PREFIX + 'source-' + server.id }) : null;
 			const input = E('input', {
 				type: 'radio', name: PREFIX + 'server', value: server.id, 'aria-labelledby': name.id,
 			});
@@ -727,6 +754,7 @@ function connectionPanel() {
 			throw new Error('invalid connection state');
 		const saved = data.reserve;
 		if (saved && (!validServerId(saved.id) || !validServerId(saved.snapshot) || !validServerName(saved.name)
+		    || (saved.hasRouting !== undefined && saved.hasRouting !== true)
 		    || subscriptionServers?.servers.some(server => server.id === saved.id)))
 			throw new Error('invalid reserve');
 		data.failover = readFailover(data.failover);
@@ -742,8 +770,12 @@ function connectionPanel() {
 			reserve = saved ? { id: saved.id, snapshot: saved.snapshot, name: saved.name } : null;
 			reserveName.input.value = reserve?.name || '';
 			reserveLink.input.value = '';
+			reserveRouting.input.value = '';
+			setStatus(reserveRoutingStatus, 'idle', '');
 			renderServers(preferReserve ? reserve?.id : selected, data.serverId);
 		}
+		if (reserve)
+			reserve.hasRouting = saved.hasRouting === true;
 		failover.setSettings(data.failover, committedFailover);
 		updateConnection();
 	}
@@ -906,8 +938,9 @@ function connectionPanel() {
 		status: ['Уточняем состояние…', 'Не удалось получить статус подключения.', 8000],
 		subscription: ['Получаем список серверов…', 'Не удалось получить серверы. Проверьте ссылку и повторите запрос.', 15000],
 		remove_subscription: ['Удаляем подписку…', 'Не удалось подтвердить удаление подписки.', 10000],
-		save_reserve: ['Сохраняем резерв…', 'Не удалось подтвердить сохранение резерва.', 10000],
-		remove_reserve: ['Удаляем резерв…', 'Не удалось подтвердить удаление резерва.', 10000],
+		save_reserve: ['Сохраняем сервер…', 'Не удалось подтвердить сохранение сервера.', 10000],
+		remove_reserve: ['Удаляем сервер…', 'Не удалось подтвердить удаление сервера.', 10000],
+		save_reserve_routing: ['Проверяем и сохраняем правила Happ…', 'Не удалось подтвердить изменение правил Happ.', 45000],
 		save_failover: ['Сохраняем авторезерв…', 'Не удалось подтвердить сохранение авторезерва.', 10000],
 		connect: ['Сохраняем и применяем настройки…', 'Подключение не подтверждено.', 60000],
 		disconnect: ['Отключаем…', 'Отключение не подтверждено.', 25000],
@@ -915,12 +948,13 @@ function connectionPanel() {
 	};
 	async function requestConnection(action, values = {}, quiet = false) {
 		const probing = action === 'probe';
-		const reserveMutation = action === 'save_reserve' || action === 'remove_reserve';
+		const reserveRoutingMutation = action === 'save_reserve_routing';
+		const reserveMutation = action === 'save_reserve' || action === 'remove_reserve' || reserveRoutingMutation;
 		const failoverMutation = action === 'save_failover';
 		if (active || (scan && !probing))
 			return false;
 		const [busy, failed, deadline] = actions[action];
-		const target = reserveMutation ? reserveStatus : failoverMutation ? failover.status
+		const target = reserveRoutingMutation ? reserveRoutingStatus : reserveMutation ? reserveStatus : failoverMutation ? failover.status
 			: action === 'subscription' ? listStatus : status;
 		const mutation = reserveMutation || failoverMutation || action === 'connect' || action === 'disconnect' || action === 'remove_subscription';
 		window.clearTimeout(failoverTimer);
@@ -1009,11 +1043,18 @@ function connectionPanel() {
 				    (action === 'remove_subscription' && (data.hasSubscription !== false || data.subscription)) ||
 				    (action === 'save_reserve' && !data.reserve) ||
 				    (action === 'remove_reserve' && data.reserve) ||
+				    (reserveRoutingMutation && (data.reserve?.snapshot !== values.snapshot ||
+				     (data.reserve?.hasRouting === true) !== Boolean(values.routingLink))) ||
 				    (failoverMutation && data.failover?.enabled !== (values.enabled === '1')))
 					throw new Error(failed);
 				setConnection(data, action === 'save_reserve', failoverMutation);
-				if (reserveMutation)
-					setStatus(reserveStatus, 'ready', action === 'save_reserve' ? 'Резерв сохранён.' : 'Резерв удалён.');
+				if (reserveRoutingMutation) {
+					reserveRouting.input.value = '';
+					setStatus(reserveRoutingStatus, 'ready', values.routingLink
+						? 'Правила применятся при подключении к этому серверу.' : 'Правила Happ удалены.');
+				} else if (reserveMutation) {
+					setStatus(reserveStatus, 'ready', action === 'save_reserve' ? 'Сервер сохранён.' : 'Сервер удалён.');
+				}
 				if (failoverMutation)
 					setStatus(failover.status, 'ready', data.failover.enabled ? 'Авторезерв сохранён.' : 'Авторезерв выключен.');
 				if (action === 'connect' && rows.has(values.server)) {
@@ -1185,8 +1226,28 @@ function connectionPanel() {
 		}
 	});
 	removeReserve.addEventListener('click', () => {
-		if (reserve && !removeReserve.disabled && window.confirm('Удалить резервный сервер с роутера?'))
+		if (reserve && !removeReserve.disabled && window.confirm('Удалить сервер по ссылке и его правила Happ?'))
 			requestConnection('remove_reserve', { snapshot: reserve.snapshot });
+	});
+	reserveRoutingForm.addEventListener('submit', event => {
+		event.preventDefault();
+		if (!reserve || saveReserveRouting.disabled)
+			return;
+		const link = reserveRouting.input.value.trim();
+		const prefix = link.match(/^happ:\/\/routing\/(?:add|onadd)\//)?.[0] || '';
+		const payload = link.slice(prefix.length);
+		if (link.length > HAPP_LINK_LIMIT || !/^[A-Za-z0-9+/_-]+=*$/.test(payload)) {
+			setStatus(reserveRoutingStatus, 'error', 'Вставьте одну ссылку Happ или Base64 профиля.');
+			reserveRouting.input.focus();
+			return;
+		}
+		// Base64url keeps long profiles within LuCI's form limit after URL encoding.
+		const routingLink = prefix + payload.replace(/\+/g, '-').replace(/\//g, '_');
+		requestConnection('save_reserve_routing', { snapshot: reserve.snapshot, routingLink });
+	});
+	removeReserveRouting.addEventListener('click', () => {
+		if (reserve && !removeReserveRouting.disabled)
+			requestConnection('save_reserve_routing', { snapshot: reserve.snapshot });
 	});
 	connect.addEventListener('click', () => {
 		if (!confirmed)
@@ -1278,6 +1339,8 @@ function readSettings(data) {
 	    (data.routing != null && (!['happ', 'incy'].includes(data.routing.source) ||
 	     (data.routing.managedGeo !== undefined && data.routing.managedGeo !== true) ||
 	     (data.routing.fromSubscription !== undefined && data.routing.fromSubscription !== true) ||
+	     (data.routing.fromReserve !== undefined && (data.routing.fromReserve !== true ||
+	      data.routing.source !== 'happ' || data.routing.fromSubscription === true)) ||
 	     (data.routing.legacy !== undefined && data.routing.legacy !== true))))
 		throw new Error('invalid settings');
 	data.routingStatus = readRoutingStatus(data.routing, data.routingStatus);
@@ -1541,7 +1604,7 @@ function routingOverview(refreshSettings) {
 			let label = busy ? 'Загружаем статус маршрутизации…' : 'Статус маршрутизации недоступен';
 			let detail = busy ? '' : 'Обновите статус.', kind = busy ? 'busy' : 'empty';
 			if (applied) {
-				label = profile.fromSubscription
+				label = profile.fromReserve ? 'Правила Happ для сервера по ссылке применены' : profile.fromSubscription
 					? 'Правила подписки (' + format + ') применены'
 					: 'Локальные правила (' + format + ') применены';
 				detail = profile.legacy ? 'Профиль сохранён в прежней версии VPN Routing.' : '';
@@ -1905,7 +1968,7 @@ function application() {
 	const connection = connectionPanel();
 	const settings = settingsPanel(connection.refresh);
 	const tabs = [
-		{ key: 'connection', title: 'Подключение', hint: 'Выберите сервер подписки или сохранённый резерв.', content: connection.node },
+		{ key: 'connection', title: 'Подключение', hint: 'Выберите сервер подписки или добавьте ссылку VLESS.', content: connection.node },
 		{ key: 'settings', title: 'Настройки', hint: 'Маршрутизация, локальный DNS и устройства в сети.', content: settings.node },
 	];
 	const tablist = E('div', { class: 'vpn-routing-tabs', role: 'tablist', 'aria-label': 'Разделы VPN Routing' });
