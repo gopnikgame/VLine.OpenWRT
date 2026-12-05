@@ -116,6 +116,7 @@ local function fixture()
         local response = assert(e.responses[url], "unexpected synthetic URL")
         if url == SUB or url == OTHER then
             e.subscription_fetches = e.subscription_fetches + 1
+            e.user_agent = option(argv, "--user-agent")
             assert(config:find("x-hwid: ", 1, true))
         else
             e.profile_fetches = e.profile_fetches + 1
@@ -262,6 +263,29 @@ local function fixture()
         if reboot then e:reboot() else e:reload_backend() end
     end
     return e
+end
+
+do
+    local e = fixture()
+    e:response({ "happ" })
+    assert(e.handle("settings", {}).subscriptionUserAgent == "Happ/1.0")
+    e:load()
+    assert(e.user_agent == "Happ/1.0")
+    assert(e:connect().state == "connected")
+
+    local before = e:snapshot()
+    e:reject("save_subscription_user_agent", { userAgent = "two\nlines" }, "invalid_user_agent")
+    e:retained(before)
+    local agent = "VPN-Routing-OpenWrt/1.0"
+    local saved = assert(e.handle("save_subscription_user_agent", { userAgent = agent }))
+    assert(saved.subscriptionUserAgent == agent)
+    assert(e.files[SETTINGS] == before.settings and e.starts == before.starts and e.running)
+
+    e:reboot()
+    assert(e.handle("settings", {}).subscriptionUserAgent == agent)
+    assert(e.handle("restore", {}).state == "connected")
+    assert(e.handle("subscription", { saved = "1" }) and e.user_agent == agent)
+    assert(e.handle("refresh_subscription", {}) and e.user_agent == agent)
 end
 
 -- Single-format import obtains rules without pasting a profile or a vendor-specific URL.

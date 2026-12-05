@@ -46,11 +46,14 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if not value then return result end
         for key in pairs(value) do
             if key ~= "subscriptionHosts" and key ~= "probeUrl" and key ~= "capture" and key ~= "routing"
-                and key ~= "routingSubscription" and key ~= "visionUdp443" then
+                and key ~= "routingSubscription" and key ~= "visionUdp443" and key ~= "subscriptionUserAgent" then
                 return nil, "policy_invalid"
             end
         end
         if value.visionUdp443 ~= nil and type(value.visionUdp443) ~= "boolean" then return nil, "policy_invalid" end
+        if value.subscriptionUserAgent ~= nil and not subscription.valid_user_agent(value.subscriptionUserAgent) then
+            return nil, "policy_invalid"
+        end
         if value.subscriptionHosts ~= nil then
             local hosts = value.subscriptionHosts
             if not json.is_array(hosts) or #hosts == 0 or #hosts > 16 then return nil, "policy_invalid" end
@@ -203,7 +206,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
 
     local function settings_action(dir, action, params, operation, previous)
         local locked = operation or (previous and previous.resume) or guard.inspect(nil, dir) == "conflict"
-        if locked and action ~= "settings" then return nil, "settings_busy" end
+        if locked and action ~= "settings" and action ~= "save_subscription_user_agent" then return nil, "settings_busy" end
         local config, err = policy()
         if not config then return nil, err end
         local networks, inventory = capture.networks(dir)
@@ -226,14 +229,14 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             end
             config.routing, config.value.routing = profile, profile
             config.binding, config.value.routingSubscription = nil, nil
+        elseif action == "save_subscription_user_agent" then
+            if not subscription.valid_user_agent(params.userAgent) then return nil, "invalid_user_agent" end
+            config.value.subscriptionUserAgent = params.userAgent
         end
 
         if action ~= "settings" then
-            local bytes = json.encode(config.value) .. "\n"
-            if #bytes > policy_limit then return nil, "routing_invalid" end
-            if not platform.private_dir(platform.config_dir) or not platform.write(policy_path, bytes, true) then
-                return nil, "storage_error"
-            end
+            local written, write_error = write_policy(config)
+            if not written then return nil, write_error end
         end
         local routing_status = json.object({ state = locked and "unverified" or "inactive" })
         local reserve_routing = active_reserve_routing(previous)
@@ -252,6 +255,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return {
             editable = not locked, capture = config.capture, networks = networks, hwid = device.get(),
             visionUdp443 = config.value.visionUdp443 == true,
+            subscriptionUserAgent = config.value.subscriptionUserAgent or subscription.default_user_agent,
             routing = profile and json.object({ source = profile.source, managedGeo = asset_dir and true or nil,
                 fromSubscription = not reserve_routing and config.binding and true or nil,
                 fromReserve = reserve_routing and true or nil }) or nil,
@@ -581,7 +585,8 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local source_host = confirm_host
             or (previous and previous.url == url and previous.sourceHost)
             or (current and current.url == url and current.sourceHost) or nil
-        local servers, fetch_error, offers, metadata = subscription.fetch(url, config.hosts, source_host)
+        local servers, fetch_error, offers, metadata = subscription.fetch(
+            url, config.hosts, source_host, config.value.subscriptionUserAgent)
         if not servers then return nil, fetch_error end
         local preferred = previous and previous.url == url and match_server(servers, previous, true)
         local next_revision = math.max(revision(current), revision(cache(refresh_path))) + 1
@@ -1324,7 +1329,8 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         local config, config_error = policy()
         if not config then return nil, config_error end
-        local servers, fetch_error, offers, metadata = subscription.fetch(previous.url, config.hosts, previous.sourceHost)
+        local servers, fetch_error, offers, metadata = subscription.fetch(
+            previous.url, config.hosts, previous.sourceHost, config.value.subscriptionUserAgent)
         if not servers then return nil, fetch_error end
         local selected = match_server(servers, previous, true)
         local current = refreshed(previous)
@@ -1401,7 +1407,8 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if journal_error then return nil, journal_error end
         local previous, previous_error = saved()
         local resume = previous and previous.resume
-        if action == "settings" or action == "save_capture" or action == "save_routing" then
+        if action == "settings" or action == "save_capture" or action == "save_routing"
+            or action == "save_subscription_user_agent" then
             return platform.with_workspace(function(dir)
                 return settings_action(dir, action, params, operation, previous)
             end)

@@ -118,6 +118,7 @@ local actions = {
     probe = { server = 128, snapshot = 128 },
     settings = {},
     save_quic = { enabled = 1 },
+    save_subscription_user_agent = { userAgent = 128 },
     dns_settings = {},
     check_dns = {},
     apply_dns = { profile = 20 },
@@ -134,7 +135,8 @@ local failures = {
     operation_pending = 409, stale_snapshot = 409, connection_changed = 409, capture_conflict = 409, settings_busy = 409,
     subscription_busy = 409, subscription_missing = 409, reserve_busy = 409, guard_conflict = 409, failover_unavailable = 409,
     too_large = 413,
-    unsupported_subscription = 422, invalid_server = 422, invalid_reserve_name = 422, failover_invalid = 422,
+    unsupported_subscription = 422, invalid_user_agent = 422,
+    invalid_server = 422, invalid_reserve_name = 422, failover_invalid = 422,
     capture_policy = 422, policy_invalid = 422,
     routing_invalid = 422, routing_assets = 422, routing_assets_invalid = 422, routing_check_failed = 422,
     routing_choice_required = 409, routing_missing = 422, routing_ambiguous = 422, routing_download = 502,
@@ -149,6 +151,7 @@ local failures = {
 
 local text_fields = {
     url = true, sources = true, address = true, name = true, link = true, servers = true, routingLink = true,
+    userAgent = true,
 }
 
 local function action_form(params, action)
@@ -234,6 +237,7 @@ return {
     disconnect = function() return connection("disconnect") end,
     settings = function() return connection("settings") end,
     save_quic = function() return connection("save_quic") end,
+    save_subscription_user_agent = function() return connection("save_subscription_user_agent") end,
     dns_settings = function() return connection("dns_settings") end,
     check_dns = function() return connection("check_dns") end,
     apply_dns = function() return connection("apply_dns") end,

@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 APK_TARGETS = {
     "x86_64": "x86_64",
     "aarch64_generic": "aarch64_cortex-a53",
+    "aarch64_cortex-a53": "aarch64_cortex-a53",
 }
 
 # apk-tools reports package script failures without stopping the file changes.

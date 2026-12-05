@@ -4,6 +4,7 @@ local URL_LIMIT = 8192
 local SERVER_LIMIT = 256
 local NAME_LIMIT = 160
 local SUPPORT_ID_LIMIT = 64
+local DEFAULT_USER_AGENT = "Happ/1.0"
 local MAX_EXACT_INTEGER = 9007199254740991
 local UUID_PATTERN = "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"
 local URI_CHARS = "^[A-Za-z0-9%-._~:/?%[%]@!$&'()*+,;=%%]*$"
@@ -287,9 +288,144 @@ local function response_headers(input, core)
     return offers, nil, metadata
 end
 
-local function parse_subscription(body, core)
+local function object_fields(value, fields, json)
+    if not json.is_object(value) then return false end
+    for field in pairs(value) do
+        if not fields[field] then return false end
+    end
+    return true
+end
+
+local function single_object(value, json)
+    if json.is_array(value) and #value == 1 and json.is_object(value[1]) then return value[1] end
+end
+
+local function option_text(value, limit)
+    return type(value) == "string" and #value <= limit
+        and not value:find("[%z\1-\31\127]") and value == trim(value)
+end
+
+local function default(value, fallback)
+    if value == nil then return fallback end
+    return value
+end
+
+local function percent_encode(value)
+    return (value:gsub("[^A-Za-z0-9._~%-]", function(byte) return ("%%%02X"):format(byte:byte()) end))
+end
+
+local function stream_options(stream, address, core, json)
+    if not object_fields(stream, { network = true, security = true, tcpSettings = true, rawSettings = true,
+        tlsSettings = true, realitySettings = true }, json) then return nil end
+    local network = default(stream.network, "tcp")
+    if (network ~= "tcp" and network ~= "raw")
+        or (stream.tcpSettings ~= nil and stream.rawSettings ~= nil) then return nil end
+    local tcp = default(stream.tcpSettings, stream.rawSettings)
+    if tcp ~= nil then
+        if not object_fields(tcp, { header = true }, json) then return nil end
+        local header = tcp.header
+        if header ~= nil and (not object_fields(header, { type = true }, json)
+            or (header.type ~= nil and header.type ~= "none")) then return nil end
+    end
+
+    local options = { type = network, security = stream.security }
+    if stream.security == "tls" and stream.realitySettings == nil then
+        local tls = default(stream.tlsSettings, json.object())
+        if not object_fields(tls, { serverName = true, fingerprint = true, alpn = true,
+            allowInsecure = true, useSystemCA = true }, json)
+            or (tls.allowInsecure ~= nil and tls.allowInsecure ~= false)
+            or (tls.useSystemCA ~= nil and tls.useSystemCA ~= true) then return nil end
+        options.sni, options.fp = default(tls.serverName, ""), default(tls.fingerprint, "")
+        if options.sni == "" then options.sni = address end
+        if tls.alpn ~= nil then
+            if not json.is_array(tls.alpn) or #tls.alpn > 8 then return nil end
+            for _, token in ipairs(tls.alpn) do
+                if not option_text(token, 32) or token == "" or token:find(",", 1, true) then return nil end
+            end
+            if #tls.alpn > 0 then options.alpn = table.concat(tls.alpn, ",") end
+        end
+    elseif stream.security == "reality" and stream.tlsSettings == nil then
+        local reality = stream.realitySettings
+        if not object_fields(reality, { serverName = true, fingerprint = true, publicKey = true,
+            password = true, shortId = true, spiderX = true, show = true }, json)
+            or (reality.show ~= nil and reality.show ~= false)
+            or (reality.publicKey ~= nil and reality.password ~= nil and reality.publicKey ~= reality.password) then
+            return nil
+        end
+        options.sni, options.fp = reality.serverName, default(reality.fingerprint, "")
+        options.pbk = default(reality.publicKey, reality.password)
+        options.sid, options.spx = default(reality.shortId, ""), default(reality.spiderX, "/")
+        if options.spx == "" then options.spx = "/" end
+        if type(options.pbk) ~= "string" or #options.pbk ~= 43 or not options.pbk:match("^[A-Za-z0-9_%-]+$")
+            or not option_text(options.sid, 16) or #options.sid % 2 ~= 0 or options.sid:find("[^%x]")
+            or not option_text(options.spx, 1024) or not options.spx:match("^/[^?]*$") then return nil end
+    else
+        return nil
+    end
+    if type(options.sni) ~= "string" or not core.valid_domain(options.sni)
+        or not option_text(options.fp, 32) then return nil end
+    return options
+end
+
+local function xray_profile_link(profile, core, json)
+    if not json.is_object(profile) or not json.is_array(profile.outbounds) then return nil end
+    -- Use the profile's standalone proxy with VPN Routing's own traffic rules.
+    local outbound = profile.outbounds[1]
+    if not object_fields(outbound, { tag = true, protocol = true, settings = true, streamSettings = true }, json)
+        or outbound.protocol ~= "vless" then return nil end
+    for index = 2, #profile.outbounds do
+        local companion = profile.outbounds[index]
+        if not json.is_object(companion) or (companion.protocol ~= "freedom" and companion.protocol ~= "blackhole"
+            and companion.protocol ~= "dns") then return nil end
+    end
+    if not object_fields(outbound.settings, { vnext = true }, json) then return nil end
+    local peer = single_object(outbound.settings.vnext, json)
+    if not object_fields(peer, { address = true, port = true, users = true }, json) then return nil end
+    local user = single_object(peer.users, json)
+    if not object_fields(user, { id = true, encryption = true, flow = true }, json)
+        or type(user.id) ~= "string" or not user.id:match(UUID_PATTERN) then return nil end
+    local port = json.integer(peer.port)
+    if type(peer.address) ~= "string" or not port or port < 1 or port > 65535
+        or not public_node(peer.address, tostring(port), core) then return nil end
+    local options = stream_options(outbound.streamSettings, peer.address, core, json)
+    if not options then return nil end
+    options.flow, options.encryption = default(user.flow, ""), default(user.encryption, "none")
+    if not option_text(options.flow, 64) or not option_text(options.encryption, 512) then return nil end
+    local query = {}
+    for name, value in pairs(options) do
+        if value ~= "" then query[#query + 1] = name .. "=" .. percent_encode(value) end
+    end
+    table.sort(query)
+    local remarks = type(profile.remarks) == "string" and #profile.remarks <= NAME_LIMIT and profile.remarks or ""
+    return "vless://" .. user.id .. "@" .. peer.address .. ":" .. port .. "?" .. table.concat(query, "&")
+        .. "#" .. percent_encode(remarks)
+end
+
+local function parse_xray_subscription(body, core, json)
+    local ok, profiles = pcall(json.decode, body)
+    if not ok then return nil end
+    if json.is_object(profiles) then
+        profiles = { profiles }
+    elseif not json.is_array(profiles) then
+        return nil
+    end
+    local servers, seen = {}, {}
+    for _, profile in ipairs(profiles) do
+        local uri = xray_profile_link(profile, core, json)
+        local link, fragment, credential
+        if uri then link, fragment, credential = parse_link(uri, core) end
+        if link and not seen[link] then
+            seen[link] = true
+            servers[#servers + 1] = { name = display_name(fragment, credential, #servers + 1), link = link }
+            if #servers >= SERVER_LIMIT then break end
+        end
+    end
+    if #servers > 0 then return servers, nil, {} end
+end
+
+local function parse_subscription(body, core, json)
     body = trim((body:gsub("^\239\187\191", "")))
-    if not body:find("://", 1, true) then
+    if not body:match("^[<%[{]") and not body:find("://", 1, true) then
         local encoded = body:gsub("[ \t\r\n]", ""):gsub("%-", "+"):gsub("_", "/")
         if not encoded:find("=", 1, true) then
             encoded = encoded .. string.rep("=", (4 - #encoded % 4) % 4)
@@ -298,8 +434,8 @@ local function parse_subscription(body, core)
         if not ok then return nil end
         body = trim((decoded:gsub("^\239\187\191", "")))
     end
-    -- JSON and HTML remain unsupported even if their text contains a share URI.
-    if body:match("^[<%[{]") then return nil end
+    if body:match("^[%[{]") then return parse_xray_subscription(body, core, json) end
+    if body:sub(1, 1) == "<" then return nil end
     local servers, seen, offers = {}, {}, {}
     for raw_line in body:gmatch("[^\r\n]+") do
         local line = trim(raw_line)
@@ -324,6 +460,11 @@ local function pin_addresses(platform, core, host)
     return host .. ":443:" .. table.concat(answers, ",")
 end
 
+local function valid_user_agent(value)
+    return type(value) == "string" and #value > 0 and #value <= 128
+        and not value:find("[^ -~]") and value == trim(value)
+end
+
 return function(json, platform, core, device)
     local function permitted(url, allowed_hosts, approved_host)
         local host, normalized = subscription_url(url, core)
@@ -338,7 +479,9 @@ return function(json, platform, core, device)
         return host, normalized
     end
 
-    local function fetch(url, allowed_hosts, approved_host)
+    local function fetch(url, allowed_hosts, approved_host, user_agent)
+        if user_agent == nil then user_agent = DEFAULT_USER_AGENT end
+        if not valid_user_agent(user_agent) then return nil, "invalid_user_agent" end
         local host, normalized = permitted(url, allowed_hosts, approved_host)
         if not host then return nil, normalized end
         local pins = pin_addresses(platform, core, host)
@@ -358,7 +501,7 @@ return function(json, platform, core, device)
                 "--proto", "=https", "--noproxy", "*", "--proxy", "", "--max-redirs", "0",
                 "--resolve", pins, "--connect-timeout", "4", "--max-time", "10",
                 "--max-filesize", tostring(BODY_LIMIT), "--header", "Accept: text/plain",
-                "--user-agent", "VPN-Routing-OpenWrt/1.0",
+                "--user-agent", user_agent,
                 "--output", body_file, "--write-out", "%{http_code}\t%header{x-hwid-max-devices-reached}"
                     .. "\t%header{x-hwid-limit}\t%header{x-hwid-not-supported}", "--config", config,
             }
@@ -375,7 +518,7 @@ return function(json, platform, core, device)
             if status ~= "200" then return nil end
             local body = platform.read(body_file, BODY_LIMIT)
             if not body then return nil end
-            local parsed, parse_error, offers = parse_subscription(body, core)
+            local parsed, parse_error, offers = parse_subscription(body, core, json)
             if not parsed then return nil, parse_error or "unsupported_subscription" end
             local from_headers, header_error, metadata = response_headers(platform.read(headers_file, core.headers_limit), core)
             if not from_headers then return nil, header_error end
@@ -439,6 +582,8 @@ return function(json, platform, core, device)
     return {
         fetch = fetch, permitted = permitted,
         valid_offers = valid_offers, routing_params = routing_params,
+        default_user_agent = DEFAULT_USER_AGENT,
+        valid_user_agent = valid_user_agent,
         valid_url = function(url) return subscription_url(url, core) ~= nil end,
         parse_reserve = function(name, line) return parse_reserve(name, line, core) end,
         hysteria_auth = function(link) return hysteria_auth(link, core) end,

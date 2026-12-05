@@ -28,6 +28,12 @@ const DNS_PROFILES = [
 	{ id: 'custom', label: 'Свой DNS-сервер' },
 ];
 const DNS_ACTIONS = new Set(['dns_settings', 'check_dns', 'apply_dns']);
+const SUBSCRIPTION_USER_AGENTS = [
+	{ value: 'Happ/1.0', label: 'Happ' },
+	{ value: 'VPN-Routing-OpenWrt/1.0', label: 'VPN Routing' },
+];
+const USER_AGENT_LIMIT = 128;
+const USER_AGENT_HELP = 'Введите до 128 печатных символов ASCII. Пробелы допустимы внутри строки.';
 
 function text(tag, className, value, attributes) {
 	const node = E(tag, Object.assign({ class: className }, attributes));
@@ -512,7 +518,7 @@ function connectionPanel() {
 		source_not_allowed: 'Источник подписки не подтверждён. Проверьте домен ссылки.',
 		subscription_unavailable: 'Источник подписки не ответил. Проверьте ссылку и повторите запрос.',
 		subscription_missing: 'Подписка не найдена. Обновите статус или добавьте ссылку заново.',
-		unsupported_subscription: 'В подписке нет поддерживаемых ссылок VLESS или Hysteria2.',
+		unsupported_subscription: 'Проверьте формат профилей и User-Agent в разделе «Настройки → Подписка».',
 		hwid_limit_reached: 'Достигнут лимит устройств для этой подписки. Освободите место в списке устройств или обратитесь в поддержку.',
 		hwid_rejected: 'Сервис подписки отклонил HWID роутера. Проверьте ссылку или обратитесь в поддержку.',
 		hwid_unavailable: 'HWID роутера недоступен. Проверьте идентификатор во вкладке «Настройки».',
@@ -1333,9 +1339,15 @@ function readRoutingStatus(profile, status) {
 	return GROUPS.every(({ tag }) => counts[tag] === actual[tag]) ? status : unverified;
 }
 
+function validSubscriptionUserAgent(value) {
+	return typeof value === 'string' && value.length > 0 && value.length <= USER_AGENT_LIMIT &&
+		value.trim() === value && !/[^ -~]/.test(value);
+}
+
 function readSettings(data) {
 	if (typeof data.editable !== 'boolean' || !Array.isArray(data.networks) || data.networks.length > 128 ||
 	    (data.visionUdp443 !== undefined && typeof data.visionUdp443 !== 'boolean') ||
+	    (data.subscriptionUserAgent !== undefined && !validSubscriptionUserAgent(data.subscriptionUserAgent)) ||
 	    (data.routing != null && (!['happ', 'incy'].includes(data.routing.source) ||
 	     (data.routing.managedGeo !== undefined && data.routing.managedGeo !== true) ||
 	     (data.routing.fromSubscription !== undefined && data.routing.fromSubscription !== true) ||
@@ -1804,16 +1816,96 @@ function quicPanel(save) {
 	};
 }
 
+function subscriptionAgentPanel(save) {
+	const heading = text('h2', '', 'Подписка', { id: PREFIX + 'subscription-agent-title' });
+	const help = text('p', 'vpn-routing-hint', 'Используется при ручном и автоматическом обновлении подписки.',
+		{ id: PREFIX + 'subscription-agent-help' });
+	const selection = E('select', {
+		class: 'vpn-routing-field', id: PREFIX + 'subscription-agent', 'aria-describedby': help.id,
+	}, [
+		...SUBSCRIPTION_USER_AGENTS.map(({ value, label }) => text('option', '', label, { value })),
+		text('option', '', 'Свой User-Agent', { value: 'custom' }),
+	]);
+	const custom = field('subscription-agent-custom', 'Свой User-Agent', { help: USER_AGENT_HELP });
+	custom.input.maxLength = USER_AGENT_LIMIT;
+	custom.input.required = true;
+	const saveButton = text('button', 'vpn-routing-button vpn-routing-primary', 'Сохранить User-Agent', { type: 'submit' });
+	const feedback = text('p', 'vpn-routing-status', '', { role: 'status', 'aria-atomic': 'true', hidden: '' });
+	const node = E('form', { class: 'vpn-routing-pane vpn-routing-devices', 'aria-labelledby': heading.id }, [
+		heading,
+		E('div', { class: 'vpn-routing-form-field' }, [
+			text('label', 'vpn-routing-label', 'User-Agent подписки', { for: selection.id }),
+			selection, help,
+		]),
+		custom.node, E('div', { class: 'vpn-routing-actions' }, [saveButton]), feedback,
+	]);
+	let saved = null;
+	let available = false;
+	let busy = false;
+
+	function value() {
+		return selection.value === 'custom' ? custom.input.value : selection.value;
+	}
+
+	function sync() {
+		const own = selection.value === 'custom';
+		const agent = value();
+		const valid = validSubscriptionUserAgent(agent);
+		selection.disabled = !available || busy;
+		custom.node.hidden = !own;
+		custom.input.disabled = !own || selection.disabled;
+		if (own && agent && !valid)
+			custom.input.setAttribute('aria-invalid', 'true');
+		else
+			custom.input.removeAttribute('aria-invalid');
+		saveButton.disabled = selection.disabled || !valid || agent === saved;
+	}
+
+	function edited() {
+		feedback.hidden = true;
+		sync();
+	}
+	selection.addEventListener('change', edited);
+	custom.input.addEventListener('input', edited);
+	node.addEventListener('submit', event => {
+		event.preventDefault();
+		if (!saveButton.disabled)
+			save({ userAgent: value() });
+	});
+	sync();
+
+	return {
+		node, feedback,
+		update(agent, working) {
+			available = agent !== null;
+			busy = working;
+			if (available) {
+				const draft = value();
+				if (agent !== saved && (saved === null || draft === saved || draft === agent)) {
+					const preset = SUBSCRIPTION_USER_AGENTS.some(({ value }) => value === agent);
+					selection.value = preset ? agent : 'custom';
+					if (!preset)
+						custom.input.value = agent;
+				}
+				saved = agent;
+			}
+			sync();
+		},
+	};
+}
+
 function settingsPanel(refreshConnection) {
 	const identity = hwidPanel();
 	const capture = capturePanel(values => request('save_capture', values), () => request('settings'));
 	const overview = routingOverview(() => request('settings'));
 	const quic = quicPanel(values => request('save_quic', values));
+	const subscriptionAgent = subscriptionAgentPanel(values => request('save_subscription_user_agent', values));
 	const dns = dnsPanel(request);
 	const errors = new Map(Object.entries({
 		settings_busy: 'Отключите VPN Routing, чтобы сохранить настройки.',
 		operation_pending: 'VPN Routing ещё выполняет операцию. Подождите и обновите настройки.',
 		settings_unavailable: 'Не удалось получить список сетей. Обновите список.',
+		invalid_user_agent: USER_AGENT_HELP,
 		capture_policy: 'Проверьте интерфейс LAN и, если выбран отдельный список устройств, их IPv4-адреса.',
 		policy_invalid: 'LuCI не смог прочитать сохранённые настройки VPN Routing.',
 		dependency_missing: 'На роутере отсутствует один из компонентов VPN Routing.',
@@ -1842,6 +1934,7 @@ function settingsPanel(refreshConnection) {
 		identity.update(settings?.hwid, busy);
 		overview.update(settings, busy);
 		quic.update(settings ? settings.visionUdp443 === true : null, busy);
+		subscriptionAgent.update(settings?.subscriptionUserAgent ?? null, busy);
 		dns.setBusy(busy);
 	}
 
@@ -1856,12 +1949,14 @@ function settingsPanel(refreshConnection) {
 		const reading = action === 'settings';
 		const isDns = DNS_ACTIONS.has(action);
 		const isQuic = action === 'save_quic';
+		const isSubscriptionAgent = action === 'save_subscription_user_agent';
 		const dnsMessages = {
 			dns_settings: ['Загружаем DNS…', 'Не удалось получить текущий DNS. Обновите данные.'],
 			check_dns: ['Проверяем текущий DNS…', 'Не удалось проверить DNS. Повторите запрос.'],
 			apply_dns: ['Проверяем и применяем DNS…', 'Не удалось подтвердить применение DNS. Обновите данные.'],
 		};
-		const target = isDns ? dns.feedback : isQuic ? quic.feedback : capture.feedback;
+		const target = isDns ? dns.feedback : isQuic ? quic.feedback
+			: isSubscriptionAgent ? subscriptionAgent.feedback : capture.feedback;
 		const controller = new AbortController();
 		const timeout = window.setTimeout(() => controller.abort(), isDns || isQuic ? 45000 : 10000);
 		let failure = isDns ? dnsMessages[action][1] : isQuic ? 'Не удалось подтвердить применение QUIC.'
@@ -1911,11 +2006,15 @@ function settingsPanel(refreshConnection) {
 			const effective = readSettings(data);
 			if (isQuic && effective.visionUdp443 !== (values.enabled === '1'))
 				throw new Error('unconfirmed QUIC setting');
+			if (isSubscriptionAgent && effective.subscriptionUserAgent !== values.userAgent)
+				throw new Error('unconfirmed subscription User-Agent');
 			settings = effective;
 			capture.update(settings, action === 'save_capture');
 			if (isQuic) {
 				setStatus(target, 'ready', settings.visionUdp443 ? 'QUIC через VPN включён.' : 'Действуют параметры профиля.');
 				refreshConnection();
+			} else if (isSubscriptionAgent) {
+				setStatus(target, 'ready', 'User-Agent сохранён. Он будет использован при следующем обновлении подписки.');
 			} else if (reading) {
 				const message = !settings.editable ? errors.get('settings_busy')
 					: !settings.networks.length ? 'Нет доступных интерфейсов LAN. Проверьте сеть и обновите список.'
@@ -1955,7 +2054,9 @@ function settingsPanel(refreshConnection) {
 	}
 
 	return {
-		node: E('div', { class: 'vpn-routing-settings' }, [overview.node, quic.node, dns.node, capture.node, identity.node]),
+		node: E('div', { class: 'vpn-routing-settings' }, [
+			subscriptionAgent.node, overview.node, quic.node, dns.node, capture.node, identity.node,
+		]),
 		async refresh() {
 			await request('settings');
 			await request('dns_settings');

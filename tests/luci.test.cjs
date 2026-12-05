@@ -91,6 +91,10 @@ const luaHarness = [
     '                    assert(params.confirmHost == "outside.example.test")',
     '                    return { snapshot = "fixture", servers = json.array() }',
     '                end',
+    '                if action == "save_subscription_user_agent" then',
+    '                    assert(params.userAgent == fixture.expectedParams.userAgent)',
+    '                    return { editable = false, networks = json.array(), subscriptionUserAgent = params.userAgent }',
+    '                end',
     '                if action == "settings" or action == "save_capture" or action == "save_routing" or action == "save_quic" then',
     '                    return { editable = true, networks = json.array(), hwid = fixture.hwid,',
     '                        visionUdp443 = params.enabled == "1" }',
@@ -147,7 +151,8 @@ test('LuCI menu and POST paths inherit admin authentication', () => {
     assert.equal(menu[base + '/restore'], undefined);
     for (const suffix of ['preview', 'subscription', 'subscription_link', 'connect', 'disconnect', 'status', 'probe',
         'remove_subscription', 'save_reserve', 'remove_reserve', 'save_failover',
-        'settings', 'save_capture', 'save_routing', 'save_quic', 'dns_settings', 'check_dns', 'apply_dns']) {
+        'settings', 'save_capture', 'save_routing', 'save_quic', 'save_subscription_user_agent',
+        'dns_settings', 'check_dns', 'apply_dns']) {
         assert.equal(menu[base + '/' + suffix].action.post, true);
         assert.equal(menu[base + '/' + suffix].action.module, 'luci.vpn_routing');
         assert.equal(menu[base + '/' + suffix].action.function, suffix);
@@ -218,6 +223,26 @@ test('LuCI QUIC accepts only a boolean setting through authenticated POST', (t) 
     assert.equal(call({ token, enabled: '1' }, { ...options, env: { REQUEST_METHOD: 'GET' }, noParse: true })[0], 405);
     assert.deepEqual(call({ token, enabled: '1' }, { ...options, failure: 'check_failed' }),
         [502, { ok: false, error: 'check_failed' }]);
+});
+
+test('LuCI saves the subscription User-Agent exactly through authenticated POST', (t) => {
+    const call = fixtures(t);
+    const options = { method: 'save_subscription_user_agent' };
+    for (const userAgent of ['Happ/1.0', 'VPN-Routing-OpenWrt/1.0', 'Client/1.2 (OpenWrt)', 'x'.repeat(128)]) {
+        assert.deepEqual(call({ token, userAgent }, { ...options, expectedParams: { userAgent } }),
+            [200, { ok: true, editable: false, networks: [], subscriptionUserAgent: userAgent }]);
+    }
+    for (const params of [{}, { userAgent: '' }, { userAgent: 'x'.repeat(129) },
+        { userAgent: ['Happ/1.0'] }, { userAgent: 'Happ/1.0', extra: '1' }]) {
+        assert.deepEqual(call({ token, ...params }, options),
+            [400, { ok: false, error: 'invalid_request' }]);
+    }
+    const userAgent = 'Happ/1.0';
+    assert.equal(call({ token: 'other', userAgent }, options)[0], 403);
+    assert.equal(call({ token, userAgent }, { ...options, context: { authuser: 'operator' }, noParse: true })[0], 403);
+    assert.equal(call({ token, userAgent }, { ...options, env: { REQUEST_METHOD: 'GET' }, noParse: true })[0], 405);
+    assert.deepEqual(call({ token, userAgent }, { ...options, failure: 'invalid_user_agent' }),
+        [422, { ok: false, error: 'invalid_user_agent' }]);
 });
 
 test('boot worker loads the routing compiler and retries until connected', () => {

@@ -1,5 +1,22 @@
 # Установка VPN Routing на OpenWrt
 
+Для готовых сборок используйте общий установщик из [последнего релиза](https://github.com/gopnikgame/VLine.OpenWRT/releases/latest). Одна команда устанавливает и обновляет приложение. При обновлении сначала отключите VPN Routing в LuCI.
+
+```sh
+setup="$(mktemp /tmp/vpn-routing-setup.XXXXXX)" &&
+wget -O "$setup" https://github.com/gopnikgame/VLine.OpenWRT/releases/latest/download/vpn-routing-setup.sh &&
+sh "$setup"
+```
+
+Скрипт выбирает архив по системному пакетному менеджеру и типу пакетов, сверяет SHA-256 и сохраняет резервную копию. Если подходящий архив этой версии лежит рядом со скриптом, он используется для установки. Скопируйте указанную копию настроек с роутера до перезагрузки.
+
+На Linux соберите полный релиз из исходников этой же командой сборщика для всех поддерживаемых архитектур. Каталог назначения должен отсутствовать.
+
+```sh
+python3 install/build-release.py /path/to/new-release \
+    --apk /path/to/imagebuilder/staging_dir/host/bin/apk --source-dir /path/to/pinned-sources
+```
+
 ## OpenWrt 24.10 · IPK
 
 Комплект требует OpenWrt с LuCI и uhttpd. Выберите архитектуру комплекта для своей сборки.
@@ -16,7 +33,7 @@
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.3.18-1_all.ipk vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.3.19-1_all.ipk vpn-routing-bundle --arch x86_64
 ```
 
 Пассивный пакет содержит Xray 26.11.9, скрипты TPROXY Manager из ревизии `10b4cb8`, файлы геомаршрутизации и лицензии. Встроенные DAT берутся из прежнего релиза, чтобы их контрольные суммы совпадали с сохранёнными профилями маршрутизации. [Релиз Xray](https://github.com/XTLS/Xray-core/releases/expanded_assets/v26.11.9) · [Ревизия TPROXY Manager](https://github.com/rico-x/tproxy-manager/tree/10b4cb8afdd6db9ee8ce30f0532831e2c0e2a511)
@@ -49,13 +66,13 @@ HWID создаётся на устройстве и хранится в `/etc/v
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.3.18-1_all.ipk vpn-routing-apk \
+python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.3.19-1_all.ipk vpn-routing-apk \
     --apk /path/to/sdk/staging_dir/host/bin/apk --arch x86_64 --source-dir /path/to/pinned-sources
 ```
 
 Сборщик упаковывает LuCI как `noarch` и добавляет Xray для выбранной архитектуры. Для NanoPi R3S LTS укажите `--arch aarch64_generic`. Без `--source-dir` сборщик загрузит материалы из закреплённых источников.
 
-Передайте каталог и контрольные суммы по доверенному каналу. Проверьте через `ubus call system board`, что на роутере OpenWrt 25.12 с LuCI и uhttpd. Вывод `apk --print-arch` должен совпасть с архитектурой комплекта. Устанавливайте системные зависимости из штатных подписанных репозиториев этой сборки. Для FriendlyWrt следуйте [инструкции NanoPi R3S LTS](NANOPI-R3S-LTS.md).
+Передайте каталог и контрольные суммы по доверенному каналу. Проверьте через `ubus call system board`, что на роутере OpenWrt 25.12 с LuCI и uhttpd. Архитектура комплекта должна быть в `/etc/apk/arch`. При отсутствии этого файла используйте `apk --print-arch`. Устанавливайте системные зависимости из штатных подписанных репозиториев этой сборки. Для FriendlyWrt следуйте [инструкции NanoPi R3S LTS](NANOPI-R3S-LTS.md).
 
 ```sh
 apk update &&
@@ -72,7 +89,7 @@ cd /tmp/vpn-routing-apk
 sha256sum -c SHA256SUMS &&
 sh check-inactive.sh &&
 apk --no-network --repositories-file /dev/null --allow-untrusted add \
-    ./vpn-routing-runtime-26.11.9-r1.apk ./luci-app-vpn-routing-0.3.18-r1.apk
+    ./vpn-routing-runtime-26.11.9-r1.apk ./luci-app-vpn-routing-0.3.19-r1.apk
 ```
 
 Сборщик также принимает `--sign-key` с путём к закрытому ключу вне проекта. Для пакетов, подписанных ключом, которому роутер уже доверяет, уберите `--allow-untrusted`. [Параметры подписи apk-tools](https://github.com/alpinelinux/apk-tools/blob/v3.0.5/doc/apk.8.scd#L305-L316)

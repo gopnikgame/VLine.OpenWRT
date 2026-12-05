@@ -116,7 +116,7 @@ equal(option(calls.argv, "--max-redirs"), "0")
 equal(option(calls.argv, "--resolve"), HOST .. ":443:1.1.1.1,8.8.8.8")
 equal(option(calls.argv, "--max-filesize"), tostring(BODY_LIMIT))
 equal(option(calls.argv, "--max-time"), "10")
-equal(option(calls.argv, "--user-agent"), "VPN-Routing-OpenWrt/1.0")
+equal(option(calls.argv, "--user-agent"), "Happ/1.0")
 equal(calls.timeout, 11)
 for _, flag in ipairs({ "--location", "--follow", "--insecure", "--show-error", "--verbose" }) do
     local _, present = option(calls.argv, flag)
@@ -125,6 +125,23 @@ end
 for _, arg in ipairs(calls.argv) do
     assert(not arg:find("synthetic-test-value", 1, true), "subscription value leaked into curl argv")
     assert(not arg:find(HWID, 1, true), "device identity leaked into curl argv")
+end
+
+do
+    local custom, observed = fixture(VLESS)
+    local agent = "ExampleClient/2.0 (OpenWrt)"
+    assert(custom.fetch(SOURCE, ALLOWED, nil, agent))
+    equal(option(observed.argv, "--user-agent"), agent)
+    equal(observed.private_config, calls.private_config)
+end
+
+for _, agent in ipairs({ "", " leading", "trailing ", "two\r\nlines", "one\0line", ("x"):rep(129) }) do
+    local invalid, observed = fixture(VLESS)
+    local result, err = invalid.fetch(SOURCE, ALLOWED, nil, agent)
+    equal(result, nil)
+    equal(err, "invalid_user_agent")
+    equal(observed.dns, 0)
+    equal(observed.curl, 0)
 end
 
 for _, source in ipairs({
@@ -209,6 +226,59 @@ for _, name in ipairs({ "fixture%3Apass%2Bword", "pass%2Bword", "fixture%253Apas
     backend = fixture(hy2 .. "#" .. name)
     servers = assert(backend.fetch(SOURCE, ALLOWED))
     equal(servers[1].name, "Сервер 1")
+end
+
+do
+    local function profile(name)
+        return json.object({
+            remarks = name,
+            outbounds = json.array({
+                json.object({
+                    tag = "proxy", protocol = "vless",
+                    settings = json.object({ vnext = json.array({ json.object({
+                        address = "node.example.test", port = 443,
+                        users = json.array({ json.object({ id = ID, flow = "xtls-rprx-vision", encryption = "none" }) }),
+                    }) }) }),
+                    streamSettings = json.object({
+                        network = "tcp", security = "reality",
+                        tcpSettings = json.object({ header = json.object({ type = "none" }) }),
+                        realitySettings = json.object({ serverName = "cover.example.test", fingerprint = "chrome",
+                            publicKey = ("K"):rep(43), shortId = "ab12", spiderX = "/path+fixture" }),
+                    }),
+                }),
+                json.object({ tag = "direct", protocol = "freedom" }),
+                json.object({ tag = "block", protocol = "blackhole" }),
+            }),
+        })
+    end
+
+    local standalone = profile("Узел #1 + TCP")
+    standalone.routing = json.object({ balancers = json.array({ json.object({
+        tag = "pool", selector = json.array({ "proxy" }), fallbackTag = "direct",
+    }) }) })
+    local composite = profile("Составной")
+    composite.outbounds[#composite.outbounds + 1] = profile("Резерв").outbounds[1]
+    local chained = profile("Цепочка")
+    chained.outbounds[1].proxySettings = json.object({ tag = "direct" })
+    local pinned = profile("Привязанный сертификат")
+    local stream = pinned.outbounds[1].streamSettings
+    stream.security, stream.realitySettings = "tls", nil
+    stream.tlsSettings = json.object({ serverName = "cover.example.test",
+        pinnedPeerCertSha256 = json.array({ ("a"):rep(64) }) })
+
+    local encoded = json.encode(json.array({ standalone, composite, chained, pinned }))
+    for _, body in ipairs({ encoded, base64(encoded), json.encode(standalone) }) do
+        backend = fixture(body)
+        servers = assert(backend.fetch(SOURCE, ALLOWED))
+        equal(#servers, 1)
+        equal(servers[1].name, "Узел #1 + TCP")
+        local uri = servers[1].link
+        assert(uri:find("vless://" .. ID .. "@node.example.test:443?", 1, true))
+        assert(uri:find("security=reality", 1, true))
+        assert(uri:find("pbk=" .. ("K"):rep(43), 1, true))
+        assert(uri:find("flow=xtls-rprx-vision", 1, true))
+        assert(uri:find("spx=%2Fpath%2Bfixture", 1, true))
+    end
 end
 
 for _, body in ipairs({

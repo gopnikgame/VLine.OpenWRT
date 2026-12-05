@@ -127,6 +127,14 @@
       "post": true
     }
   },
+  "admin/network/vpn-routing/save_subscription_user_agent": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "save_subscription_user_agent",
+      "post": true
+    }
+  },
   "admin/network/vpn-routing/check_dns": {
     "action": {
       "type": "call",

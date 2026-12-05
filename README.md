@@ -6,7 +6,7 @@
 
 ## Совместимость
 
-На роутере нужны LuCI, uhttpd и поддержка TPROXY в ядре. Сначала выполните `ubus call system board` и сверяйте выпуск, целевую платформу и архитектуру. Устанавливайте на чистый OpenWrt или после отключения и удаления предыдущей редакции. Выпуски используют общие порты и таблицы маршрутизации.
+На роутере нужны LuCI, uhttpd и поддержка TPROXY в ядре. Для обновления VPN Routing сначала отключите подключение в LuCI. Перед переходом с другой редакции удалите её пакет, если он использует те же порты и таблицы перехвата.
 
 | OpenWrt | Роутер или платформа | Пакет |
 | --- | --- | --- |
@@ -14,13 +14,24 @@
 | 24.10.8 | `mediatek/mt7622`, включая Redmi AX6S | IPK, `aarch64_cortex-a53` |
 | 24.10.5 | Cudy WBR3000UAX v1 с ревизией `r29087-d9c5716d1d` и указанным ABI ядра | IPK, `aarch64_cortex-a53`. Для штатного объёма флеш-памяти нужен USB extroot. |
 | 25.12 | `x86/64` | APK, `x86_64` |
+| 25.12 | ARM64 с пакетной архитектурой `aarch64_cortex-a53` | APK, `aarch64_cortex-a53` |
 | FriendlyWrt 25.12 | NanoPi R3S LTS, `rockchip/armv8` | APK, `aarch64_generic`. [Установка на NanoPi](install/NANOPI-R3S-LTS.md) |
 
 Перехват рассчитан на IPv4-трафик выбранной LAN. Перед первым подключением проверьте, что flow offload выключен и на роутере отсутствует IPv6-маршрут по умолчанию. DNS самого роутера настраивается отдельно. [Условия перехвата и рабочие проверки](luci/README.md#рабочее-подключение)
 
-## Установка
+## Установка и обновление
 
-### OpenWrt 24.10 с opkg
+Войдите по SSH на роутер как `root`. Одна команда подходит для чистой установки и обновления. Скрипт определит APK или IPK и архитектуру, проверит архив и сохранит резервную копию перед заменой пакетов.
+
+```sh
+setup="$(mktemp /tmp/vpn-routing-setup.XXXXXX)" &&
+wget -O "$setup" https://github.com/gopnikgame/VLine.OpenWRT/releases/latest/download/vpn-routing-setup.sh &&
+sh "$setup"
+```
+
+Для установки с компьютера скачайте установщик и архив одной версии. Передайте оба файла в один каталог на роутере и запустите установщик. [Готовые сборки](https://github.com/gopnikgame/VLine.OpenWRT/releases/latest)
+
+### Ручная сборка OpenWrt 24.10 с opkg
 
 На компьютере с Python 3.9+ клонируйте этот репозиторий и соберите комплект. Пакет LuCI используется вместе с runtime. Сборщик загрузит закреплённые версии зависимостей и сверит их SHA-256.
 
@@ -29,7 +40,7 @@ git clone https://github.com/gopnikgame/VLine.OpenWRT.git
 cd VLine.OpenWRT
 mkdir -p build
 python3 luci/build-ipk.py build
-python3 install/build-bundle.py build/luci-app-vpn-routing_0.3.18-1_all.ipk build/vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py build/luci-app-vpn-routing_0.3.19-1_all.ipk build/vpn-routing-bundle --arch x86_64
 ```
 
 Для AX6S и совместимой сборки Cudy укажите `--arch aarch64_cortex-a53`. Каталог `build/vpn-routing-bundle` до сборки должен отсутствовать. Сохраните SHA-256 манифеста, напечатанный сборщиком, и скопируйте комплект на роутер в `/tmp/vpn-routing-bundle`.
@@ -42,9 +53,9 @@ sh install.sh --check SHA256_МАНИФЕСТА
 sh install.sh --install SHA256_МАНИФЕСТА
 ```
 
-### OpenWrt 25.12 с apk
+### Ручная сборка OpenWrt 25.12 с apk
 
-В [релизах](https://github.com/gopnikgame/VLine.OpenWRT/releases) доступны APK-комплекты для `x86_64` и `aarch64_generic`. Понадобятся оба пакета из комплекта и `check-inactive.sh`. Для самостоятельной сборки используйте Linux с хостовым `apk` из SDK или ImageBuilder OpenWrt 25.12. [Команды сборки и установки APK](install/README.md#openwrt-2512--apk)
+Для самостоятельной сборки используйте Linux с хостовым `apk` из SDK или ImageBuilder OpenWrt 25.12. [Команды сборки и установки APK](install/README.md#openwrt-2512--apk)
 
 ## Первое подключение
 
