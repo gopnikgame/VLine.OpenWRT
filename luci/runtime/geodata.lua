@@ -47,15 +47,6 @@ return function(json, platform, core)
         end
     end
 
-    local function pin()
-        local answers = platform.resolve4(CDN)
-        if type(answers) ~= "table" or #answers == 0 or #answers > 16 then return nil end
-        for _, address in ipairs(answers) do
-            if type(address) ~= "string" or not core.public_ipv4(address) then return nil end
-        end
-        return CDN .. ":443:" .. table.concat(answers, ",")
-    end
-
     local function download(dir, url, file, limit, pins)
         local status = dir .. "/geo-http"
         local code = platform.run({
@@ -85,7 +76,7 @@ return function(json, platform, core)
         if type(urls) ~= "table" or not allowed_url(urls.geoip, "geoip") or not allowed_url(urls.geosite, "geosite") then
             return nil, "routing_assets_invalid"
         end
-        local pins = pin()
+        local pins = core.https_resolve(CDN, platform.resolve4(CDN))
         if not pins then return nil, "routing_assets_download" end
         local geo = json.object({ managed = true })
         for _, kind in ipairs(KINDS) do

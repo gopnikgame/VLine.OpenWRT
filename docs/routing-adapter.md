@@ -56,10 +56,12 @@ lua route-adapter.lua verify --source happ \
 ## Тесты
 
 ~~~sh
-node --test tests/*.test.cjs
-LUA_BIN=/path/to/lua XRAY_BIN=/path/to/xray node --test tests/*.test.cjs
+sh tests/run.sh
+LUA_BIN=/path/to/lua XRAY_BIN=/path/to/xray XRAY_LOOPBACK=1 sh tests/run.sh
 ~~~
 
 Тесты на Node.js используют временные каталоги и синтетические профили. С XRAY_BIN проверяется штатная загрузка полного набора и сравнение его реального -dump. Для двух дополнительных SOCKS-проверок на loopback установите XRAY_LOOPBACK=1. Сетевой путь INCY в тестах моделируется через ответ curl.
+
+Для проверки установщика IPK запустите тесты от root в тестовой Linux-среде и задайте `OPENWRT_TEST_ROOTFS` с путём к корневой файловой системе OpenWrt x86_64 с Lua 5.1 и nixio. Тест копирует нужные файлы во временный chroot и проверяет обновление и блокировку параллельных операций.
 
 [VPN Routing для LuCI](../luci/README.md) использует тот же компилятор для предпросмотра и сохранения правил. Приложение проверяет кандидат Xray до записи и применяет правила при следующем подключении только к LAN-входу VPN Routing.

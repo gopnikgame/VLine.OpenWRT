@@ -54,6 +54,7 @@ local function valid_domain(name)
 end
 
 local function ipv4_octets(address)
+    if type(address) ~= "string" then return nil end
     local a, b, c, d = address:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
     if not a then return nil end
     local parts = { a, b, c, d }
@@ -64,6 +65,11 @@ local function ipv4_octets(address)
         parts[i] = tonumber(part)
     end
     return parts
+end
+
+local function ipv4_number(address)
+    local parts = ipv4_octets(address)
+    if parts then return ((parts[1] * 256 + parts[2]) * 256 + parts[3]) * 256 + parts[4] end
 end
 
 local function public_ipv4(address)
@@ -77,6 +83,21 @@ local function public_ipv4(address)
         or (a == 192 and (b == 168 or (b == 0 and (c == 0 or c == 2)) or (b == 88 and c == 99)))
         or (a == 198 and (b == 18 or b == 19 or (b == 51 and c == 100)))
         or (a == 203 and b == 0 and c == 113))
+end
+
+-- Validate the whole DNS result before selecting or pinning an address.
+local function public_ipv4_list(answers, limit)
+    if type(answers) ~= "table" or #answers < 1 or #answers > limit then return nil end
+    for index = 1, #answers do
+        if not public_ipv4(answers[index]) then return nil end
+    end
+    return answers
+end
+
+local function https_resolve(host, answers)
+    if public_ipv4_list(answers, 16) then
+        return host .. ":443:" .. table.concat(answers, ",")
+    end
 end
 
 local function ipv6_group_count(side)
@@ -359,6 +380,9 @@ return {
     valid_domain = valid_domain,
     public_ipv4 = public_ipv4,
     ipv4_octets = ipv4_octets,
+    ipv4_number = ipv4_number,
+    public_ipv4_list = public_ipv4_list,
+    https_resolve = https_resolve,
     decode_base64 = decode_base64,
     preview = preview,
     fail = fail,

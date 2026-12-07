@@ -37,10 +37,7 @@ return function(json, platform, core)
         return a == 10 or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168)
     end
 
-    local function ipv4_number(addr)
-        local octets = type(addr) == "string" and core.ipv4_octets(addr)
-        if octets then return ((octets[1] * 256 + octets[2]) * 256 + octets[3]) * 256 + octets[4] end
-    end
+    local ipv4_number = core.ipv4_number
 
     local function interface_name(value)
         return type(value) == "string" and #value <= 15 and value ~= "lo" and value:match("^[%a][%w_.%-]*$")

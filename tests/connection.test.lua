@@ -226,7 +226,7 @@ local routing = {
     asset_path = function() return nil end,
     summary = dofile("luci/runtime/routing.lua")(json, platform, core).summary,
 }
-local handle = dofile("luci/runtime/connection.lua")(json, platform, core, subscription, probe, capture, service, routing, guard, device).handle
+local handle = dofile("luci/runtime/connection.lua")(json, platform, core, subscription, probe, capture, service, routing, guard, device, "luci/runtime/").handle
 local function rejected(action, params, reason)
     local result, actual = handle(action, params)
     assert(result == nil and actual == reason, tostring(actual))

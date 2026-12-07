@@ -451,15 +451,6 @@ local function parse_subscription(body, core, json)
     if #servers > 0 then return servers, nil, offers end
 end
 
-local function pin_addresses(platform, core, host)
-    local answers = platform.resolve4(host)
-    if type(answers) ~= "table" or #answers == 0 or #answers > 16 then return nil end
-    for _, address in ipairs(answers) do
-        if type(address) ~= "string" or not core.public_ipv4(address) then return nil end
-    end
-    return host .. ":443:" .. table.concat(answers, ",")
-end
-
 local function valid_user_agent(value)
     return type(value) == "string" and #value > 0 and #value <= 128
         and not value:find("[^ -~]") and value == trim(value)
@@ -484,7 +475,7 @@ return function(json, platform, core, device)
         if not valid_user_agent(user_agent) then return nil, "invalid_user_agent" end
         local host, normalized = permitted(url, allowed_hosts, approved_host)
         if not host then return nil, normalized end
-        local pins = pin_addresses(platform, core, host)
+        local pins = core.https_resolve(host, platform.resolve4(host))
         if not pins then return nil, "subscription_unavailable" end
         local hwid = device.get()
         if not hwid then return nil, "hwid_unavailable" end
@@ -556,7 +547,7 @@ return function(json, platform, core, device)
         elseif source == "incy" then
             local url = offers.incy:match("^incy://autorouting/onadd/(.+)$")
             local host = subscription_url(url, core)
-            local pins = host and pin_addresses(platform, core, host)
+            local pins = host and core.https_resolve(host, platform.resolve4(host))
             if not pins then return nil, "routing_download" end
             local config, body, status = dir .. "/routing-curl.conf", dir .. "/routing-profile", dir .. "/routing-status"
             if not platform.write(config, 'url = "' .. url .. '"\n') then return nil, "storage_error" end

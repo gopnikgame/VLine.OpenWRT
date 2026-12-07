@@ -132,9 +132,12 @@ check_runtime() {
     fi
 }
 
+# The installer and its locked child must perform the same final checks.
+cat "$(dirname "$0")/check-saved-state.sh" > "$work/package-operation.sh"
+cat >> "$work/package-operation.sh" <<'PACKAGE_OPERATION'
 inactive() {
     test -z "$(pidof xray || :)" || return 1
-    test "$(jsonfilter -i /etc/vpn-routing/connection.json -e '@.resume' 2>/dev/null || :)" != true || return 1
+    saved_state_inactive /etc/vpn-routing/connection.json /usr/lib/vpn-routing/route_json.lua || return 1
     test ! -e /var/run/vpn-routing/operation.json && test ! -L /var/run/vpn-routing/operation.json || return 1
     test -z "$(find /etc/rc.d -name '*tproxy-manager*')" || return 1
     nft list tables > "$work/tables" || return 1
@@ -146,6 +149,68 @@ inactive() {
     ! awk '$2 ~ /:EF2D$/ { found=1 } END { exit(!found) }' \
         /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null
 }
+
+opkg_run() {
+    OPKG_CONF_DIR="$work/conf.d" /bin/opkg -f "$work/opkg.conf" "$@"
+}
+
+check_install_plan() {
+    inactive || { echo 'Состояние перехвата изменилось после проверки плана.' >&2; return 1; }
+    opkg_run list-installed > "$work/current" || return 1
+    cmp -s "$work/current" "$work/before" ||
+        { echo 'Список пакетов изменился после проверки плана.' >&2; return 1; }
+}
+
+apply_packages() {
+    local platform=/usr/lib/vpn-routing/platform.lua service=/etc/init.d/vpn-routing-xray status=0
+    if [ -z "$app_old" ] && [ ! -e "$platform" ] && [ ! -L "$platform" ] &&
+        [ ! -e "$service" ] && [ ! -L "$service" ]; then
+        check_install_plan || return 1
+        opkg_run install "$@" || status=$?
+        printf '%s\n' "$status" > "$work/opkg.rc"
+        return $?
+    fi
+    [ -f "$platform" ] && [ ! -L "$platform" ] || return 1
+    # The lock holder waits for opkg itself. An interrupted preflight shell
+    # cannot leave a package transaction running after the lock is released.
+    lua - "$work" "$@" <<'LOCK_LUA'
+local nixio = require("nixio")
+local platform = dofile("/usr/lib/vpn-routing/platform.lua")
+local work = arg[1]
+local signals = { nixio.const.SIGHUP, nixio.const.SIGINT, nixio.const.SIGTERM }
+local function run(program, arguments)
+    local pid = nixio.fork()
+    if not pid then return nil end
+    if pid == 0 then
+        for _, signal in ipairs(signals) do nixio.signal(signal, "default") end
+        nixio.exec(program, unpack(arguments))
+        os.exit(126)
+    end
+    local child, state, code
+    repeat child, state, code = nixio.waitpid(pid) until child or state ~= nixio.const.EINTR
+    if child ~= pid then return nil end
+    if state == "exited" then return code end
+    if state == "signaled" then return 128 + code end
+end
+local ok = platform.with_lock(function()
+    for _, signal in ipairs(signals) do nixio.signal(signal, "ignore") end
+    local check = 'work=$1; . "$work/package-operation.sh"; check_install_plan'
+    if run("/bin/sh", {"-ec", check, "package-operation", work}) ~= 0 then return false end
+    if not nixio.setenv("OPKG_CONF_DIR", work .. "/conf.d") then return false end
+    local arguments = {"-f", work .. "/opkg.conf", "install"}
+    for i = 2, #arg do arguments[#arguments + 1] = arg[i] end
+    local status = run("/bin/opkg", arguments)
+    if not status then return false end
+    local result = io.open(work .. "/opkg.rc", "w")
+    if not result then return false end
+    local written = result:write(tostring(status), "\n")
+    return result:close() and written ~= nil
+end)
+os.exit(ok and 0 or 1)
+LOCK_LUA
+}
+PACKAGE_OPERATION
+. "$work/package-operation.sh"
 network_state() {
     for path in /etc/config/network /etc/config/dhcp /etc/config/firewall \
         /etc/config/xray /etc/config/tproxy-manager /etc/config/uhttpd \
@@ -167,9 +232,6 @@ stage=inspect
 mkdir "$work/lists" "$work/conf.d"
 printf 'dest root /\noption overlay_root /overlay\noption check_signature\nlists_dir ext %s/lists\n' \
     "$work" > "$work/opkg.conf"
-opkg_run() {
-    OPKG_CONF_DIR="$work/conf.d" /bin/opkg -f "$work/opkg.conf" "$@"
-}
 installed() {
     opkg_run status "$1" | awk -v want="$1" '
         BEGIN { RS=""; FS="\n" }
@@ -190,6 +252,7 @@ if [ -n "$kernel_abi" ]; then
     test "$(installed kernel)" = "$kernel_abi" ||
         fail 'Версия пакета kernel не соответствует ABI поддерживаемой сборки Cudy WBR3000UAX v1.'
 fi
+app_old=$(installed luci-app-vpn-routing)
 inactive || fail 'Отключите Xray и перехват перед установкой VPN Routing.'
 test -z "$(uci changes)" || fail 'Сохраните или отмените ожидающие изменения OpenWrt.'
 dnsproxy_old=$(installed dnsproxy)
@@ -205,7 +268,6 @@ else
     done
 fi
 network_state > "$work/net.before"
-app_old=$(installed luci-app-vpn-routing)
 runtime_old=$(installed vpn-routing-runtime)
 if [ -n "$app_old" ] && [ "$app_old" != "$app_version" ]; then
     opkg_run compare-versions "$app_old" '<' "$app_version" ||
@@ -402,10 +464,8 @@ if [ "$#" -gt 0 ]; then
     printf 'Резервная копия: %s\n' "$backup"
 
     stage=install
-    inactive || fail 'Состояние перехвата изменилось после проверки плана.'
-    opkg_run list-installed > "$work/current"
-    cmp -s "$work/current" "$work/before" || fail 'Список пакетов изменился после проверки плана.'
-    opkg_run install "$@" || rc=$?
+    apply_packages "$@" || fail 'Установка прервана при проверке состояния или блокировки VPN Routing.'
+    rc=$(cat "$work/opkg.rc")
     printf 'opkg завершился с кодом %s.\n' "$rc"
 fi
 

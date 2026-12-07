@@ -7,21 +7,8 @@ local PROXY_INIT = "/etc/init.d/dnsproxy"
 local DHCP_FILE = "/etc/config/dhcp"
 local PROXY_FILE = "/etc/config/dnsproxy"
 local DNSMASQ_SECTION = "dhcp.@dnsmasq[0]"
-local PROXY_PORT = 61230
-local PROXY_TARGET = "127.0.0.1#" .. PROXY_PORT
-local DNSCRYPT = "127.0.0.10"
 local PROBE_NAME = "example.net"
 local FILE_LIMIT = 128 * 1024
-local PRESETS = {
-    dnscrypt = { servers = { DNSCRYPT } },
-    yandex = { servers = { "77.88.8.8", "77.88.8.1" } },
-    adguard_doh = { address = "https://dns.adguard-dns.com/dns-query", bootstrap = "94.140.14.14" },
-    adguard_dot = { address = "tls://dns.adguard-dns.com", bootstrap = "94.140.14.14" },
-    adguard_doq = { address = "quic://dns.adguard-dns.com", bootstrap = "94.140.14.14" },
-    cloudflare_doh = { address = "https://cloudflare-dns.com/dns-query", bootstrap = "1.1.1.1" },
-    cloudflare_dot = { address = "tls://one.one.one.one", bootstrap = "1.1.1.1" },
-}
-
 local function trim(value)
     return value and value:match("^%s*(.-)%s*$")
 end
@@ -34,72 +21,7 @@ local function same_list(left, right)
     return true
 end
 
-local function port_number(value)
-    if not value or not value:match("^[1-9]%d*$") or #value > 5 then return nil end
-    local port = tonumber(value)
-    if port <= 65535 then return port end
-end
-
-return function(json, platform, core)
-    local function unicast(value)
-        local octets = core.ipv4_octets(value)
-        if octets and octets[1] > 0 and octets[1] < 224
-            and not (octets[1] == 169 and octets[2] == 254) then
-            return octets
-        end
-    end
-
-    local function plain_target(value)
-        local host, raw_port = value:match("^([%d.]+)#(%d+)$")
-        host = host or value
-        local port = raw_port and port_number(raw_port) or not raw_port and 53
-        if port and unicast(host) then
-            return port == 53 and host or host .. "#" .. port, host, port
-        end
-    end
-
-    local function encrypted_target(value)
-        local scheme, authority, path = value:match("^(%a+)://([^/]+)(.*)$")
-        if scheme ~= "https" and scheme ~= "tls" and scheme ~= "quic" then return nil end
-        local host, raw_port = authority:match("^([%w%.%-]+):(%d+)$")
-        host = host or authority
-        local numeric = unicast(host)
-        if not numeric and (not core.valid_domain(host) or not host:match("%.[%a][%w%-]*$")) then
-            return nil
-        end
-        if (raw_port and not port_number(raw_port)) or (scheme == "https" and not path:match("^/[%w/_%.~%-]+$"))
-            or (scheme ~= "https" and path ~= "") then
-            return nil
-        end
-        return host, numeric ~= nil
-    end
-
-    local function requested(params)
-        local id = params.profile
-        if PRESETS[id] then
-            if params.address ~= nil or params.bootstrap ~= nil then return nil end
-            local preset = PRESETS[id]
-            return { profile = id, servers = preset.servers or { PROXY_TARGET },
-                address = preset.address, bootstrap = preset.bootstrap, encrypted = preset.address ~= nil }
-        end
-        if id ~= "custom" or type(params.address) ~= "string" or #params.address > 384 then return nil end
-        local address, bootstrap = params.address, params.bootstrap
-        local plain = plain_target(address)
-        if plain then
-            if bootstrap ~= nil or plain == PROXY_TARGET or plain == "127.0.0.1" then return nil end
-            return { profile = id, servers = { plain }, address = plain }
-        end
-        local host, numeric = encrypted_target(address)
-        if not host then return nil end
-        if bootstrap ~= nil then
-            if type(bootstrap) ~= "string" or not unicast(bootstrap) or bootstrap == "127.0.0.1" then return nil end
-        elseif not numeric then
-            bootstrap = "1.1.1.1"
-        end
-        return { profile = id, servers = { PROXY_TARGET }, encrypted = true,
-            address = address, bootstrap = bootstrap }
-    end
-
+return function(json, platform, profiles)
     local function command(dir, argv, timeout)
         local output = dir .. "/dns-command"
         local code = platform.run(argv, { timeout = timeout or 2, stdout = output })
@@ -158,7 +80,7 @@ return function(json, platform, core)
             and not value:find("/*/", 1, true) and not value:find("/./", 1, true) then
             return "conditional", value
         end
-        local address = plain_target(value)
+        local address = profiles.plain_target(value)
         if address then return "default", address end
         -- A running dnsmasq already validated IPv6. Keep its active addresses readable.
         if value:match("^[%x:]+#?%d*$") and value:find(":", 1, true) then return "default", value end
@@ -234,7 +156,7 @@ return function(json, platform, core)
                     elseif key == "servers-file" or key == "conf-script" then
                         return false
                     elseif key == "port" then
-                        state.port = port_number(value)
+                        state.port = profiles.port_number(value)
                         if not state.port then return false end
                     end
                 end
@@ -286,7 +208,7 @@ return function(json, platform, core)
             local name = line:match("^Name:%s+(%S+)")
             if name then matching = name == PROBE_NAME or name == PROBE_NAME .. "." end
             local ip = matching and line:match("^Address[%s%d]*:%s+([%d.]+)%s*$")
-            if ip and unicast(ip) then return true end
+            if ip and profiles.unicast(ip) then return true end
         end
         return false
     end
@@ -309,36 +231,6 @@ return function(json, platform, core)
         return args
     end
 
-    local function proxy_config(config, enabled)
-        local lines = {
-            "config dnsproxy 'global'",
-            "\toption vpn_profile '" .. config.profile .. "'",
-            "\toption enabled '" .. (enabled and "1" or "0") .. "'",
-            "\tlist listen_addr '127.0.0.1'",
-            "\tlist listen_port '" .. PROXY_PORT .. "'",
-            "\toption timeout '3s'",
-            "",
-            "config dnsproxy 'servers'",
-            "\tlist upstream '" .. config.address .. "'",
-        }
-        if config.bootstrap then lines[#lines + 1] = "\tlist bootstrap '" .. config.bootstrap .. "'" end
-        return table.concat(lines, "\n") .. "\n"
-    end
-
-    local function owned_proxy(bytes)
-        local id = bytes and bytes:match("\n\toption vpn_profile '([%w_]+)'\n")
-        if not id then return nil end
-        local params = { profile = id }
-        if id == "custom" then
-            params.address = bytes:match("\n\tlist upstream '([^'\n]+)'\n")
-            params.bootstrap = bytes:match("\n\tlist bootstrap '([^'\n]+)'\n")
-        end
-        local config = requested(params)
-        if not config or not config.encrypted then return nil end
-        if bytes == proxy_config(config, true) then return config, true end
-        if bytes == proxy_config(config, false) then return config, false end
-    end
-
     local function installed_proxy()
         return platform.executable(PROXY) and platform.executable(PROXY_INIT)
     end
@@ -346,7 +238,7 @@ return function(json, platform, core)
     local function proxy_matches(list, config)
         local entry = list and list.dnsproxy
         return running(entry) and next(list) == "dnsproxy" and not next(list, "dnsproxy")
-            and same_list(entry.command, proxy_command(config, PROXY_PORT))
+            and same_list(entry.command, proxy_command(config, profiles.proxy_port))
     end
 
     local function factory_proxy(dir)
@@ -371,14 +263,14 @@ return function(json, platform, core)
         result.configurable = editable(dir, state) ~= nil
         if not result.configurable then result.reason = "dns_conflict" end
         if not state.noresolv then return result end
-        for id, preset in pairs(PRESETS) do
+        for id, preset in pairs(profiles.presets) do
             if preset.servers and same_list(state.servers, preset.servers) then
                 result.profile = id
                 return result
             end
         end
-        if same_list(state.servers, { PROXY_TARGET }) then
-            local config, enabled = owned_proxy(safe_read(PROXY_FILE))
+        if same_list(state.servers, { profiles.proxy_target }) then
+            local config, enabled = profiles.owned_proxy(safe_read(PROXY_FILE))
             if enabled and proxy_matches(instances(dir, "dnsproxy"), config) then
                 result.profile = config.profile
                 result.addresses = json.array({ config.address })
@@ -386,7 +278,7 @@ return function(json, platform, core)
                     result.address, result.bootstrap = config.address, config.bootstrap
                 end
             end
-        elseif #state.servers == 1 and plain_target(state.servers[1]) then
+        elseif #state.servers == 1 and profiles.plain_target(state.servers[1]) then
             result.profile, result.address = "custom", state.servers[1]
         end
         return result
@@ -404,8 +296,8 @@ return function(json, platform, core)
 
     local function precheck(dir, config, local_port)
         if config.encrypted then
-            if config.bootstrap == DNSCRYPT and not dnscrypt_listener() then return false end
-            if config.bootstrap and local_port == 53 and config.bootstrap ~= DNSCRYPT
+            if config.bootstrap == profiles.dnscrypt and not dnscrypt_listener() then return false end
+            if config.bootstrap and local_port == 53 and config.bootstrap ~= profiles.dnscrypt
                 and not off_router(dir, config.bootstrap) then return false end
             local port = platform.tcp_port()
             if not port then return false end
@@ -422,8 +314,8 @@ return function(json, platform, core)
             return platform.stop(process) and success
         end
         for _, server in ipairs(config.servers) do
-            local _, address, port = plain_target(server)
-            if address == DNSCRYPT and port == 53 then
+            local _, address, port = profiles.plain_target(server)
+            if address == profiles.dnscrypt and port == 53 then
                 if not dnscrypt_listener() then return false end
             elseif port == local_port and not off_router(dir, address) then
                 return false
@@ -496,7 +388,7 @@ return function(json, platform, core)
     end
 
     local function apply(dir, params, state, reason)
-        local config = requested(params)
+        local config = profiles.requested(params)
         if not config then return nil, "dns_invalid" end
         if not state then return nil, reason or "dns_unavailable" end
         local change = editable(dir, state)
@@ -505,7 +397,7 @@ return function(json, platform, core)
         if not dhcp_before or (dhcp_mode ~= "rw-------" and dhcp_mode ~= "rw-r--r--") then return nil, "storage_error" end
 
         local proxy_before, proxy_mode = safe_read(PROXY_FILE)
-        local old_proxy, was_enabled = owned_proxy(proxy_before)
+        local old_proxy, was_enabled = profiles.owned_proxy(proxy_before)
         local proxy_after, old_boot
         if config.encrypted or old_proxy and was_enabled then
             if not installed_proxy() then return nil, "dns_dependency" end
@@ -519,7 +411,7 @@ return function(json, platform, core)
             local boot = platform.run({ PROXY_INIT, "enabled" }, { timeout = 2 })
             if boot ~= 0 and boot ~= 1 then return nil, "dns_conflict" end
             old_boot = boot == 0
-            proxy_after = config.encrypted and proxy_config(config, true) or proxy_config(old_proxy, false)
+            proxy_after = config.encrypted and profiles.proxy_config(config, true) or profiles.proxy_config(old_proxy, false)
         end
 
         local dhcp_needed = not state.noresolv or not same_list(state.servers, config.servers)
@@ -546,7 +438,7 @@ return function(json, platform, core)
                     recovered = replace_config(PROXY_FILE, proxy_before, proxy_mode)
                         and platform.run({ PROXY_INIT, service_action }, { timeout = 4 }) == 0
                         and poll_proxy(dir, was_enabled and old_proxy or nil)
-                        and (not was_enabled or query_reloaded(dir, PROXY_PORT))
+                        and (not was_enabled or query_reloaded(dir, profiles.proxy_port))
                     if boot_touched then
                         recovered = (platform.run({ PROXY_INIT, "disable" }, { timeout = 2 }) == 0) and recovered
                     end
@@ -589,7 +481,7 @@ return function(json, platform, core)
             local changed, error_code = change_proxy(true)
             if not changed then return failed(error_code) end
         end
-        if config.encrypted and not query_reloaded(dir, PROXY_PORT) then return failed("dns_apply_failed") end
+        if config.encrypted and not query_reloaded(dir, profiles.proxy_port) then return failed("dns_apply_failed") end
         if dhcp_needed then
             if not clean_uci(dir, "dhcp") or safe_read(DHCP_FILE) ~= dhcp_before then return failed("dns_conflict") end
             dhcp_touched = true
@@ -621,15 +513,15 @@ return function(json, platform, core)
             if not state then return nil, reason or "dns_unavailable" end
             if not query(dir, "127.0.0.1", state.port) then return nil, "dns_check_failed" end
             local result = settings(dir, state)
-            if same_list(state.servers, { PROXY_TARGET }) then
-                if result.profile == "system" or not query(dir, "127.0.0.1", PROXY_PORT) then
+            if same_list(state.servers, { profiles.proxy_target }) then
+                if result.profile == "system" or not query(dir, "127.0.0.1", profiles.proxy_port) then
                     return nil, "dns_check_failed"
                 end
             elseif result.profile == "dnscrypt" or result.profile == "yandex" or result.profile == "custom" then
                 local available = false
                 for _, server in ipairs(state.servers) do
-                    local _, address, port = plain_target(server)
-                    if (address ~= DNSCRYPT or port ~= 53 or dnscrypt_listener()) and query(dir, address, port) then
+                    local _, address, port = profiles.plain_target(server)
+                    if (address ~= profiles.dnscrypt or port ~= 53 or dnscrypt_listener()) and query(dir, address, port) then
                         available = true
                         break
                     end

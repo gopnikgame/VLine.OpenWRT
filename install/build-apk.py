@@ -4,42 +4,32 @@ import argparse
 import io
 import os
 from pathlib import Path
-import runpy
+from runpy import run_path
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import zipfile
 
 
 HERE = Path(__file__).resolve().parent
-# The keys are APK architectures. The values select the pinned Xray binaries
-# shared with the IPK builder, which uses different names for ARM64 targets.
-APK_TARGETS = {
-    "x86_64": "x86_64",
-    "aarch64_generic": "aarch64_cortex-a53",
-    "aarch64_cortex-a53": "aarch64_cortex-a53",
-}
+# Release tools can load either checkout by file path in the same Python process.
+ipk = SimpleNamespace(**run_path(str(HERE / "package_ipk.py")))
+sources = SimpleNamespace(**run_path(str(HERE / "runtime_sources.py")))
+APK_TARGETS = sources.APK_TARGETS
 
 # apk-tools reports package script failures without stopping the file changes.
 # Run this check outside apk, including when replacing only the runtime.
-CHECK_INACTIVE = b"""#!/bin/sh
-
+SAVED_STATE_CHECK = (HERE / "check-saved-state.sh").read_bytes().replace(b"\r\n", b"\n")
+CHECK_INACTIVE = b"#!/bin/sh\n\n" + SAVED_STATE_CHECK + b"""
 inactive() {
-    local state=/etc/vpn-routing/connection.json
     local operation=/var/run/vpn-routing/operation.json
-    local resume tables
+    local tables
 
     [ ! -e "$operation" ] && [ ! -L "$operation" ] || return 1
-    if [ -e "$state" ] || [ -L "$state" ]; then
-        [ -f "$state" ] && [ -r "$state" ] || return 1
-        resume=$(jsonfilter -i "$state" -e '@.resume') || [ "$?" -eq 1 ] || return 1
-        case "$resume" in
-            ""|false) ;;
-            *) return 1 ;;
-        esac
-    fi
+    saved_state_inactive /etc/vpn-routing/connection.json /usr/lib/vpn-routing/route_json.lua || return 1
 
     tables=$(nft list tables) || return 1
     if printf '%s\\n' "$tables" | grep -Eq '^table inet vpn_(capture|guard)$'; then
@@ -59,13 +49,12 @@ fi
 
 
 def stage_payload(payload, directory, size_limit, package_name):
-    # Both inputs have validated paths and contain only directories and files.
     directory.mkdir(mode=0o755)
     directory.chmod(0o755)
     files = []
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as archive:
         for entry in archive:
-            name = entry.name.removeprefix("./")
+            name = str(ipk.data_path(entry))
             path = directory / name
             if entry.isdir():
                 path.mkdir()
@@ -101,7 +90,7 @@ def mkpkg(command, destination, root, name, version, arch, dependencies, descrip
         "arch": arch,
         "depends": depends,
         "description": description,
-        "maintainer": "VPN Routing package",
+        "maintainer": ipk.MAINTAINER,
     }
     arguments = [*command, "--files", str(root), "--output", str(path)]
     for key, value in metadata.items():
@@ -141,12 +130,10 @@ def build(app, destination, apk, cache, sign_key, arch):
     if sign_key is not None:
         command.extend(("--sign-key", str(sign_key.resolve(strict=True))))
 
-    bundle = runpy.run_path(str(HERE / "build-bundle.py"))
-    app_version, app_size, app_payload, hooks = bundle["app_metadata"](bundle["read_app_ipk"](app))
-    runtime_files, executables = bundle["runtime_payload"](APK_TARGETS[arch], cache)
-    ipk = runpy.run_path(str(HERE.parent / "luci" / "build-ipk.py"))
-    app_dependencies = bundle["APP_DEPENDS"] + ", " + ", ".join("!" + name for name in ipk["CONFLICTS"])
-    runtime_payload = ipk["archive"](runtime_files, include_dirs=True, executables=executables)
+    app_version, app_size, app_payload, hooks = ipk.app_metadata(ipk.read_app_ipk(app))
+    runtime_files, executables = sources.runtime_payload(APK_TARGETS[arch], cache, ipk.BIN, ipk.ASSETS, ipk.LICENSES)
+    runtime_payload = ipk.archive(runtime_files, include_dirs=True, executables=executables)
+    app_dependencies = ipk.APP_DEPENDS + "".join(f", !{name}" for name in ipk.CONFLICTS)
 
     with tempfile.TemporaryDirectory(prefix=".vpn-routing-apk-", dir=destination.parent) as scratch:
         work = Path(scratch)
@@ -154,8 +141,8 @@ def build(app, destination, apk, cache, sign_key, arch):
         staged.mkdir()
         app_root = work / "app"
         runtime_root = work / "runtime"
-        stage_payload(app_payload, app_root, app_size, bundle["APP"])
-        stage_payload(runtime_payload, runtime_root, len(runtime_payload), bundle["RUNTIME"])
+        stage_payload(app_payload, app_root, app_size, ipk.APP)
+        stage_payload(runtime_payload, runtime_root, len(runtime_payload), ipk.RUNTIME)
 
         postinst = work / "postinst"
         postinst.write_bytes(hooks["postinst"])
@@ -170,17 +157,17 @@ def build(app, destination, apk, cache, sign_key, arch):
             ("pre-deinstall", prerm),
         )
         app_package = mkpkg(
-            command, staged, app_root, bundle["APP"], app_version, "noarch", app_dependencies,
-            "VPN Routing connection control and routing for LuCI.", scripts,
+            command, staged, app_root, ipk.APP, app_version, "noarch", app_dependencies,
+            ipk.APP_DESCRIPTION, scripts,
         )
         runtime_package = mkpkg(
-            command, staged, runtime_root, bundle["RUNTIME"], bundle["RUNTIME_VERSION"], arch,
-            bundle["RUNTIME_DEPENDS"], "Passive Xray and TPROXY runtime for VPN Routing.",
+            command, staged, runtime_root, ipk.RUNTIME, sources.RUNTIME_VERSION, arch,
+            ipk.RUNTIME_DEPENDS, ipk.RUNTIME_DESCRIPTION,
         )
         precheck = staged / "check-inactive.sh"
         precheck.write_bytes(CHECK_INACTIVE)
         sums = "".join(
-            f"{bundle['digest'](file.read_bytes())}  {file.name}\n"
+            f"{sources.digest(file.read_bytes())}  {file.name}\n"
             for file in (app_package, runtime_package, precheck)
         )
         (staged / "SHA256SUMS").write_text(sums, encoding="ascii")

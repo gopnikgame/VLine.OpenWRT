@@ -179,9 +179,16 @@ const E = (tag, attrs = {}, children = []) => {
   return node;
 };
 const L = {url:(...parts) => '/cgi-bin/luci/' + parts.join('/'),resource:() => 'data:text/css,',env:{token:'demo'}};
-const page = (function(view,L,E){
+const page = (() => {
+  const demoBase = {
+    extend(properties) {
+      class Module {}
+      Object.assign(Module.prototype, properties);
+      return Module;
+    },
+  };
 @@VPN_ROUTING_VIEW@@
-})({extend: x => x}, L, E);
+})();
 document.getElementById('view').appendChild(page.render());
 document.getElementById('demo-fill').addEventListener('click', () => {
   const input = document.getElementById('vpn-routing-subscription-url');

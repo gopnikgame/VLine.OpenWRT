@@ -1,6 +1,7 @@
 local json = dofile("route_json.lua")
 local core = assert(loadfile("route_core.lua"))(json)
 local dns = dofile("luci/runtime/dns.lua")
+local profiles = dofile("luci/runtime/dns_profiles.lua")(core)
 
 local work = "/work"
 local dhcp_path = "/etc/config/dhcp"
@@ -30,7 +31,7 @@ local function fixture()
         dependency = true, log = {}, modes = { [proxy_path] = "rw-r--r--" },
     }
     local platform = {}
-    f.module = dns(json, platform, core)
+    f.module = dns(json, platform, profiles)
     local proxy_command = function(address, bootstrap, port)
         local args = { "/usr/bin/dnsproxy", "--listen", loopback, "--port", port or "61230" }
         if bootstrap then

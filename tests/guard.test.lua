@@ -90,7 +90,7 @@ local function environment(all_devices)
             state.files[path] = value
             return true
         end,
-    }, capture.validate)
+    }, capture.validate, core.ipv4_number)
     return guard, state
 end
 

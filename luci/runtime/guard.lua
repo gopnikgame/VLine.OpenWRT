@@ -1,5 +1,5 @@
 -- Keep forwarding blocked even when Xray or the capture table disappears.
-return function(json, platform, validate)
+return function(json, platform, validate, ipv4_number)
     local nft, name, signature = "/usr/sbin/nft", "vpn_guard", "VPN Routing forward guard v1"
     local null = json.decode("null")
     local object, array = json.object, json.array
@@ -60,20 +60,8 @@ return function(json, platform, validate)
         return true
     end
 
-    local function ipv4(value)
-        if type(value) ~= "string" then return nil end
-        local a, b, c, d = value:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
-        if not a then return nil end
-        local n = 0
-        for _, part in ipairs({ a, b, c, d }) do
-            if #part > 3 or (#part > 1 and part:sub(1, 1) == "0") or tonumber(part) > 255 then return nil end
-            n = n * 256 + tonumber(part)
-        end
-        return n
-    end
-
     local function bounds(addr, bits)
-        local first = ipv4(addr)
+        local first = ipv4_number(addr)
         if not first or not bits or bits < 0 or bits > 32 then return nil end
         local width = 2 ^ (32 - bits)
         if first % width == 0 then return first, first + width - 1 end
@@ -96,7 +84,7 @@ return function(json, platform, validate)
             for key in pairs(value) do if key ~= "addr" and key ~= "len" then return nil end end
             return range_key(bounds(value.addr, json.integer(value.len)))
         elseif kind == "range" and not next(elem, kind) and json.is_array(value) and #value == 2 then
-            return range_key(ipv4(value[1]), ipv4(value[2]))
+            return range_key(ipv4_number(value[1]), ipv4_number(value[2]))
         end
     end
 

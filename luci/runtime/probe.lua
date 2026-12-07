@@ -82,12 +82,8 @@ return function(json, platform, core, hysteria_auth)
     local function pinned_ipv4(address)
         if core.public_ipv4(address) then return address end
         if not core.valid_domain(address) or not address:find(".", 1, true) or address:match("^[%d.]+$") then return nil end
-        local addresses = platform.resolve4(address)
-        if not addresses or #addresses == 0 then return nil end
-        for _, candidate in ipairs(addresses) do
-            if not core.public_ipv4(candidate) then return nil end
-        end
-        return addresses[1]
+        local addresses = core.public_ipv4_list(platform.resolve4(address), 32)
+        return addresses and addresses[1]
     end
 
     local function valid_host_header(value)

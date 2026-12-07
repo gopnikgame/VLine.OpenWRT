@@ -207,7 +207,7 @@ local function fixture()
     local create_connection = dofile("luci/runtime/connection.lua")
     function e:reload_backend()
         e.handle = create_connection(json, platform, core, subscription, probe, capture, service,
-            routing, guard, { get = function() return string.rep("ab", 16) end }).handle
+            routing, guard, { get = function() return string.rep("ab", 16) end }, "luci/runtime/").handle
     end
     e:reload_backend()
     function e:get(path) return e.files[path] and json.decode(e.files[path]) end
