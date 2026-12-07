@@ -12,14 +12,19 @@ return function(json, platform, port)
 
     local function instance(dir)
         local output = dir .. "/service"
-        if platform.run({ "/bin/ubus", "call", "service", "list", '{"name":"vpn-routing-xray"}' },
+        if platform.run({ "/bin/ubus", "call", "service", "list", '{"name":"vpn-routing-xray","verbose":true}' },
             { timeout = 1.5, stdout = output }) ~= 0 then return nil end
         local raw = platform.read(output, 65536)
         local ok, list = pcall(json.decode, raw or "")
         if not ok or not json.is_object(list) then return nil end
-        if not list[name] then return false end
         local service = list[name]
-        local instances = json.is_object(service) and service.instances
+        if service == nil then return false end
+        if not json.is_object(service) then return nil end
+        -- Older images could register the service with only an empty triggers array.
+        local field = next(service)
+        if not field or (field == "triggers" and next(service, field) == nil
+            and json.is_array(service.triggers) and #service.triggers == 0) then return false end
+        local instances = service.instances
         local main = json.is_object(instances) and instances.main
         if not json.is_object(main) or not json.is_array(main.command) or #main.command ~= #command then return nil end
         for index, arg in ipairs(command) do

@@ -250,6 +250,7 @@ install_apk() {
     test "$(awk 'NR==1 && $1=="Xray" { print $2 }' "$work/xray.version")" = "${runtime%-*}"
     test -s /usr/share/luci/menu.d/luci-app-vpn-routing.json
     test -x /etc/init.d/vpn-routing-xray
+    test -z "$(find /etc/rc.d -name 'S??vpn-routing-xray')" || fail 'Сохранился отдельный автозапуск Xray.'
     running_module nft_tproxy && running_module nft_fib_inet ||
         fail "Требуются модули TPROXY и FIB для ядра $kernel_release."
     check_nft

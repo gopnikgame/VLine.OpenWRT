@@ -16,7 +16,7 @@ sh "$setup"
 
 ## Установка с компьютера
 
-Скачайте из [одного релиза](https://github.com/gopnikgame/VLine.OpenWRT/releases/latest) файлы `vpn-routing-setup.sh` и `vpn-routing-openwrt-0.3.19-1-apk-aarch64_generic.tar.gz`. Передайте оба файла в `/tmp` и запустите скрипт на роутере.
+Скачайте из [одного релиза](https://github.com/gopnikgame/VLine.OpenWRT/releases/latest) файлы `vpn-routing-setup.sh` и `vpn-routing-openwrt-0.3.19-2-apk-aarch64_generic.tar.gz`. Передайте оба файла в `/tmp` и запустите скрипт на роутере.
 
 ```sh
 sh /tmp/vpn-routing-setup.sh

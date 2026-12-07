@@ -1,8 +1,11 @@
 #!/bin/sh /etc/rc.common
 
 USE_PROCD=1
-START=99
-STOP=10
+# The connection controller starts Xray after preparing its runtime configuration.
+
+enabled() {
+    return 1
+}
 
 start_service() {
     local config=/var/run/vpn-routing/xray.json

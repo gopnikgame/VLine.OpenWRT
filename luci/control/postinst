@@ -1,6 +1,8 @@
 #!/bin/sh
 
 root=${IPKG_INSTROOT:-}
+# Remove legacy rc.d links when upgrading a firmware-bundled installation.
+/bin/sh "$root/etc/rc.common" "$root/etc/init.d/vpn-routing-xray" disable || exit 1
 for name in vpn-routing-guard vpn-routing-restore vpn-routing-subscription vpn-routing-failover; do
     script="$root/etc/init.d/$name"
     /bin/sh "$root/etc/rc.common" "$script" enable &&

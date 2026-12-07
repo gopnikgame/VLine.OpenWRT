@@ -136,7 +136,7 @@ inactive() {
     test -z "$(pidof xray || :)" || return 1
     test "$(jsonfilter -i /etc/vpn-routing/connection.json -e '@.resume' 2>/dev/null || :)" != true || return 1
     test ! -e /var/run/vpn-routing/operation.json && test ! -L /var/run/vpn-routing/operation.json || return 1
-    test -z "$(find /etc/rc.d -name '*vpn-routing-xray' -o -name '*tproxy-manager*')" || return 1
+    test -z "$(find /etc/rc.d -name '*tproxy-manager*')" || return 1
     nft list tables > "$work/tables" || return 1
     ! grep -Eq '^table inet vpn_(capture|guard)$' "$work/tables" || return 1
     for family in -4 -6; do
@@ -425,6 +425,7 @@ fi
 if [ "$mode" = bundled ]; then test "$(installed vpn-routing-runtime)" = "$runtime_version"; fi
 check_runtime || fail 'Проверка файлов Xray и TPROXY после установки не пройдена.'
 test -x /etc/init.d/vpn-routing-xray
+test -z "$(find /etc/rc.d -name 'S??vpn-routing-xray')" || fail 'Сохранился отдельный автозапуск Xray.'
 /etc/init.d/vpn-routing-guard enabled
 /etc/init.d/vpn-routing-restore enabled
 if opkg_run compare-versions "$app_version" '>=' 0.3.6-1; then
