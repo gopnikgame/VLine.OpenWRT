@@ -25,7 +25,12 @@
 
 ```sh
 setup="$(mktemp /tmp/vpn-routing-setup.XXXXXX)" &&
-wget -O "$setup" https://github.com/gopnikgame/VLine.OpenWRT/releases/latest/download/vpn-routing-setup.sh &&
+url='https://github.com/gopnikgame/VLine.OpenWRT/releases/latest/download/vpn-routing-setup.sh' &&
+if command -v curl >/dev/null 2>&1; then
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 90 -o "$setup" "$url"
+else
+    wget -O "$setup" "$url"
+fi &&
 sh "$setup"
 ```
 
