@@ -10,7 +10,7 @@ import runpy
 HERE = Path(__file__).resolve().parent
 ipk = runpy.run_path(str(HERE.parent / "install" / "package_ipk.py"))
 PACKAGE = ipk["APP"]
-VERSION = "0.3.19-3"
+VERSION = "0.4.0-1"
 KEEP = ipk["KEEP"]
 CONFLICTS = ipk["CONFLICTS"]
 LICENSE_PATH = ipk["LICENSE_PATH"]
@@ -37,7 +37,7 @@ FILES = {
     **{f"usr/lib/vpn-routing/{name}.lua": HERE / f"runtime/{name}.lua"
        for name in ("platform", "device", "subscription", "probe", "capture", "guard", "service", "connection",
                     "state", "policy", "catalog", "routing", "geodata", "dns", "dns_profiles", "backend",
-                    "restore", "refresh", "failover")},
+                    "restore", "refresh", "failover", "server_protocols", "tunnel_profiles")},
     **EXECUTABLES,
 }
 

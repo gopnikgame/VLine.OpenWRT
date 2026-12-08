@@ -2,7 +2,7 @@
 'require baseclass';
 'require vpn-routing.common as common';
 
-const { PREFIX, text, setStatus, validServerId, validServerName } = common;
+const { PREFIX, text, setStatus, validServerId, validServerName, serverDetails } = common;
 
 function readFailover(value) {
 	if (value === undefined)
@@ -30,12 +30,17 @@ function failoverPanel(save) {
 	const primary = 'Основной сервер';
 	const fields = [primary, 'Первый резерв', 'Второй резерв', 'Третий резерв'].map((label, index) => {
 		const id = PREFIX + 'failover-server-' + index;
+		const currentName = text('span', 'vpn-routing-server-name', '');
+		const info = text('span', 'vpn-routing-server-details', '', { id: id + '-details', hidden: '' });
 		const select = E('select', { id, class: 'vpn-routing-field vpn-routing-server-select',
 			'aria-describedby': help.id + ' ' + status.id });
 		if (index < 2)
 			select.required = true;
-		return { select, node: E('div', { class: 'vpn-routing-form-field' }, [
-			text('label', 'vpn-routing-label', label, { for: id }), select,
+		const control = E('div', { class: 'vpn-routing-plan-choice' }, [
+			E('span', { class: 'vpn-routing-server-identity', 'aria-hidden': 'true' }, [currentName, info]), select,
+		]);
+		return { select, info, currentName, control, node: E('div', { class: 'vpn-routing-form-field' }, [
+			text('label', 'vpn-routing-label', label, { for: id }), control,
 		]) };
 	});
 	const autoReturn = E('input', { type: 'checkbox', id: PREFIX + 'failover-return' });
@@ -62,18 +67,28 @@ function failoverPanel(save) {
 	let savedSubscription = false;
 	let busy = false;
 
+	function showChoice({ select, info, currentName }) {
+		const server = catalog.get(select.value);
+		const saved = settings?.servers.find(item => item.id === select.value);
+		currentName.textContent = server?.name || select.options[select.selectedIndex]?.textContent || '';
+		info.textContent = server?.details || serverDetails(saved?.details);
+		info.hidden = !info.textContent;
+	}
+
 	function renderChoices(values) {
-		for (const [index, { select }] of fields.entries()) {
+		for (const [index, field] of fields.entries()) {
+			const { select } = field;
 			const id = values[index] || '';
 			const options = [E('option', { value: '' }, index < 2 ? 'Выберите сервер' : 'Без резерва')];
 			for (const [key, server] of catalog)
-				options.push(E('option', { value: key }, server.name));
+				options.push(text('option', '', [server.name, server.details].filter(Boolean).join(' · '), { value: key }));
 			if (id && !catalog.has(id)) {
 				const name = settings?.servers.find(server => server.id === id)?.name || 'Сервер';
-				options.push(E('option', { value: id, disabled: '' }, name + ' · отсутствует в списке'));
+				options.push(text('option', '', name + ' · отсутствует в списке', { value: id, disabled: '' }));
 			}
 			select.replaceChildren(...options);
 			select.value = id;
+			showChoice(field);
 		}
 	}
 
@@ -88,8 +103,10 @@ function failoverPanel(save) {
 			: !canChoose ? 'Загрузите подписку или добавьте ручной резерв, чтобы получить два сервера.'
 			: !savedSubscription ? 'Сначала подключитесь через подписку, чтобы сохранить её на роутере.'
 			: 'При сбое VPN Routing проверяет резервные серверы по порядку.';
-		for (const { select } of fields)
+		for (const { select, control } of fields) {
 			select.disabled = locked;
+			control.dataset.disabled = String(locked);
+		}
 		autoReturn.disabled = locked;
 		apply.disabled = locked || changed || !canChoose || !savedSubscription;
 		apply.textContent = enabled ? 'Сохранить авторезерв' : 'Включить авторезерв';
@@ -111,8 +128,10 @@ function failoverPanel(save) {
 
 	form.addEventListener('change', () => {
 		dirty = true;
-		for (const { select } of fields)
-			select.removeAttribute('aria-invalid');
+		for (const field of fields) {
+			field.select.removeAttribute('aria-invalid');
+			showChoice(field);
+		}
 		setStatus(status, 'idle', '');
 		updateActions();
 	});
@@ -169,8 +188,11 @@ function failoverPanel(save) {
 			settings = plan;
 			if (committed || (!dirty && revisionChanged))
 				loadSettings();
-			else
+			else {
+				for (const field of fields)
+					showChoice(field);
 				updateActions();
+			}
 		},
 		setAvailability(confirmed, working, hasSavedSubscription) {
 			ready = confirmed;

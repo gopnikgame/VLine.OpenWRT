@@ -75,8 +75,23 @@ function subscriptionCard() {
 	};
 }
 
+function skippedSummary(skipped) {
+	if (!skipped || typeof skipped !== 'object')
+		return '';
+	const reasons = [];
+	let total = 0;
+	for (const [key, label] of [['unsupported', 'неподдерживаемый формат'], ['invalid', 'ошибка в записи'], ['limit', 'сверх лимита']]) {
+		const count = skipped[key];
+		if (Number.isSafeInteger(count) && count > 0) {
+			total += count;
+			reasons.push(label + ' — ' + count);
+		}
+	}
+	return reasons.length ? 'Пропущено ' + total + ' (' + reasons.join(', ') + ').' : '';
+}
+
 function subscriptionPanel(request, updateActions) {
-	const subscriptionHelp = 'Вставьте HTTPS-ссылку на подписку VLESS или Hysteria2. После сохранения она обновляется каждые 6 часов.';
+	const subscriptionHelp = 'Вставьте HTTPS-ссылку на подписку. После сохранения она обновляется каждые 6 часов.';
 	const url = field('subscription-url', 'Ссылка подписки', {
 		type: 'password', placeholder: 'https://…',
 		help: subscriptionHelp,
@@ -273,8 +288,10 @@ function subscriptionPanel(request, updateActions) {
 		setCatalog(data) {
 			card.update(data);
 			catalogSummary = data?.savedOnly ? 'Сохранённый сервер подписки.'
-				: data?.servers.length ? 'Серверов в подписке: ' + data.servers.length : '';
-			setStatus(listStatus, 'idle', catalogSummary || (data ? 'В подписке нет поддерживаемых серверов.' : ''));
+				: data?.servers.length ? 'Серверов в подписке: ' + data.servers.length + '.'
+				: data ? 'В подписке нет поддерживаемых серверов.' : '';
+			catalogSummary = [catalogSummary, skippedSummary(data?.skipped)].filter(Boolean).join(' ');
+			setStatus(listStatus, 'idle', catalogSummary);
 		},
 		updateControls(connection, confirmed, hasSubscription, working) {
 			busy = working;

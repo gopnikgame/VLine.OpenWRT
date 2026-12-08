@@ -109,7 +109,7 @@ local actions = {
     subscription = { url = 8192 },
     subscription_link = {},
     remove_subscription = {},
-    save_reserve = { name = 160, link = 8192, snapshot = 128 },
+    save_reserve = { name = 160, link = 65536, snapshot = 128 },
     remove_reserve = { snapshot = 128 },
     save_reserve_routing = { snapshot = 128, routingLink = routing_link_limit },
     save_failover = { enabled = 1, snapshot = 128, revision = 128, servers = 515, autoReturn = 1 },
@@ -174,13 +174,17 @@ local function action_form(params, action)
     end
     for key, limit in pairs(required) do
         local value = params[key]
+        if action == "save_reserve" and key == "link" and type(value) == "string" and value:sub(1, 10) == "base64url:" then
+            limit = 87400
+        end
         local optional = key == "activeServer" or key == "routingSource" or key == "bootstrap" or key == "routingLink"
             or (key == "snapshot" and action == "save_reserve")
             or (key == "revision" and action == "save_failover")
         local omitted = optional and value == nil
         if not omitted and (type(value) ~= "string" or value == "" or #value > limit
             or (key == "address" and value:find("[%c%s]"))
-            or ((key == "name" or key == "link") and value:find("[%c]"))
+            or (key == "name" and value:find("[%c]"))
+            or (key == "link" and value:find("[%z\1-\8\11\12\14-\31\127]"))
             or (key == "servers" and value:find("[^a-zA-Z0-9_.%-%s]"))
             or (not text_fields[key] and not value:match("^[a-zA-Z0-9_.%-]+$"))) then
             return false
@@ -202,6 +206,16 @@ local function connection(action)
 
     local ok, body, reason = pcall(function()
         local json, core = load_compiler()
+        -- Percent-encoded files can exceed LuCI's 100 KiB form limit. The browser uses
+        -- unpadded Base64url for those transfers, so a 64 KiB file fits in the same POST.
+        if action == "save_reserve" and params.link:sub(1, 10) == "base64url:" then
+            local payload = params.link:sub(11)
+            if not payload:match("^[A-Za-z0-9_%-]+$") then return nil, "invalid_server" end
+            payload = payload:gsub("%-", "+"):gsub("_", "/") .. string.rep("=", (4 - #payload % 4) % 4)
+            local valid, decoded = pcall(core.decode_base64, payload, 65536)
+            if not valid then return nil, "invalid_server" end
+            params.link = decoded
+        end
         if importing and (#params.headers > core.headers_limit or #params.profile > core.profile_limit
             or #params.policy > policy_limit) then return nil, "too_large" end
         if params.confirmHost ~= nil then

@@ -69,7 +69,8 @@ local function fixture(body, options)
             if not options.identity_failed then return HWID end
         end,
     }
-    return subscription(json, platform, core, device), calls
+    return subscription(json, platform, core, device,
+        dofile("luci/runtime/server_protocols.lua")(json, core), dofile("luci/runtime/tunnel_profiles.lua")(json, core)), calls
 end
 
 local function rejects(source, allowed, reason, options, approved_host)
@@ -448,3 +449,83 @@ equal(info.limitBytes, nil)
 equal(info.supportId, "fallback-user")
 
 print("subscription runtime tests passed")
+
+do
+    local mixed = table.concat({ "trojan://fixture-pass@relay.example.test:443#Мой%20узел",
+        "socks5://alice:fixture-pass@proxy.example.test:1080#Дом",
+        "unsupported-protocol://fixture", "trojan://bad@127.0.0.1", "# subscription comment" }, "\n")
+    local api = fixture(base64(mixed))
+    local list, _, _, _, skipped = api.fetch(SOURCE, ALLOWED)
+    assert(#list == 2 and skipped.unsupported == 1 and skipped.invalid == 1 and not skipped.limit)
+    assert(list[1].name == "Мой узел" and list[2].name == "Дом")
+    local display = api.details(list[1].link, list[1].format, list[1].summary)
+    assert(display.protocol == "Trojan" and display.transport == "TCP" and display.security == "TLS" and not display.format)
+    assert(not json.encode(display):find("fixture", 1, true))
+    assert(not json.encode(list[2].summary):find("alice", 1, true))
+    local https = assert(api.parse_reserve("Защищённый прокси", "https://alice:fixture-pass@relay.example.test:444"))
+    assert(api.details(https.link).tcpOnly and api.details(https.link).protocol == "HTTPS")
+    assert(api.endpoint(https.link) ~= api.endpoint("http://alice:fixture-pass@relay.example.test:443"))
+    assert(api.endpoint(https.link) ~= api.endpoint("http://alice:fixture-pass@relay.example.test:444"))
+    assert(api.endpoint(VLESS) ~= api.endpoint(VLESS:gsub("reality","tls")))
+    local short_login = "socks5://ca:fixture-pass@proxy.example.test:1080"
+    assert(api.parse_reserve("Canada", short_login))
+    assert(not api.parse_reserve("Cuenta ca", short_login))
+    assert(not api.parse_reserve("fixture-pass", https.link))
+    assert(not api.parse_reserve("Два сервера", https.link .. "\n" .. https.link))
+    assert(api.parse_reserve("QUIC", "hy2://fixture-pass@node.example.test:443"))
+    assert(not api.parse_reserve("Сервис", "happ://crypt/example"))
+
+    local function profile(proto, cfg, stream)
+        return json.object({ protocol = proto, settings = json.decode(cfg), streamSettings = stream and json.decode(stream) })
+    end
+    local ss = profile("shadowsocks", '{"servers":[{"address":"ss.example.test","port":8388,"method":"aes-128-gcm","password":"fixture-secret"}]}')
+    local trojan = profile("trojan", '{"servers":[{"address":"tls.example.test","port":443,"password":"fixture-secret"}]}',
+        '{"network":"ws","wsSettings":{"path":"/app","headers":{"Host":"cdn.example.test"}},"security":"tls","tlsSettings":{"serverName":"tls.example.test"}}')
+    local vmess = profile("vmess", '{"vnext":[{"address":"vm.example.test","port":8888,"users":[{"id":"' .. ID .. '","alterId":0}]}]}')
+    local simple = profile("http", '{"servers":[{"address":"http.example.test","port":3128,"users":[{"user":"alice","pass":"fixture-password"}]}]}')
+    local socks = profile("socks", '{"servers":[{"address":"socks.example.test","port":1080}]}')
+    local hy = profile("hysteria", '{"version":2,"address":"hy.example.test","port":443}',
+        '{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"fixture-secret"},"tlsSettings":{"serverName":"hy.example.test"}}')
+    local profiles = { ss, trojan, vmess, simple, socks, hy }
+    local expected = { "Shadowsocks", "Trojan", "VMess", "HTTP", "SOCKS5", "Hysteria2" }
+    for i,p in ipairs(profiles) do
+        local json_text = json.encode(p)
+        local parsed = assert(api.parse_reserve("Ручной сервер", json_text))
+        assert(parsed.format == "JSON" and api.details(parsed.link, parsed.format).protocol == expected[i])
+    end
+    local flat = {
+        profile("vless", '{"address":"v.example.test","port":443,"id":"' .. ID .. '","encryption":"none","level":0,"email":"fixture@example.test"}',
+            '{"network":"raw","security":"tls"}'),
+        profile("vmess", '{"address":"vm.example.test","port":443,"id":"' .. ID .. '","security":"auto","level":0}'),
+        profile("trojan", '{"address":"tls.example.test","port":443,"password":"fixture-secret","flow":"","level":0}',
+            '{"network":"tcp","security":"tls"}'),
+        profile("shadowsocks", '{"address":"ss.example.test","port":8388,"method":"aes-128-gcm","password":"fixture-secret"}'),
+        profile("socks", '{"address":"socks.example.test","port":1080,"user":"alice","pass":"fixture-password"}'),
+        profile("http", '{"address":"http.example.test","port":3128,"user":"","pass":""}'),
+    }
+    for _, p in ipairs(flat) do assert(api.parse_reserve("Один сервер", json.encode(p))) end
+    flat[1].settings.vnext = json.array()
+    assert(not api.parse_reserve("Двусмысленный", json.encode(flat[1])))
+    flat[3].settings.level = 10
+    assert(not api.parse_reserve("Другой уровень", json.encode(flat[3])))
+    vmess.settings.vnext[1].users[1].email = "fixture@example.test"
+    vmess.settings.vnext[1].users[1].level = 0
+    profiles[#profiles+1] = json.object({ outbounds = json.array({ simple, trojan }) })
+    api = fixture(json.encode(json.array(profiles)))
+    list, _, _, _, skipped = api.fetch(SOURCE, ALLOWED)
+    assert(#list == 6 and skipped.invalid == 1)
+    assert(api.details(list[2].link, list[2].format).transport == "WebSocket")
+    local insecure = json.decode(json.encode(trojan))
+    insecure.streamSettings.tlsSettings.allowInsecure = true
+    assert(not api.parse_reserve("Проверка", json.encode(insecure)))
+    simple.remarks = "fixture-password"
+    list = assert(fixture(json.encode(simple)).fetch(SOURCE, ALLOWED))
+    assert(list[1].name == "Сервер 1")
+    local wg = "# created in a router UI\r\n[Interface]\r\nPrivateKey = " .. ("11"):rep(32) ..
+        "\r\nAddress = 10.0.0.2/32\r\n[Peer]\r\nPublicKey = " .. ("22"):rep(32) ..
+        "\r\nAllowedIPs = 0.0.0.0/0\r\nEndpoint = wg.example.test:51820\r\n"
+    local reserve = assert(api.parse_reserve("Домашний выход", wg))
+    assert(reserve.format == "CONF" and api.details(reserve.link, reserve.format).protocol == "WireGuard")
+    assert(api.parse_reserve(reserve.name, reserve.link).link == reserve.link)
+    assert(not json.encode(api.details(reserve.link)):find("xray-profile", 1, true))
+end

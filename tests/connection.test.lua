@@ -71,9 +71,11 @@ local function permitted(url, hosts, approved)
     end
     return host, url
 end
+local parser = dofile("luci/runtime/subscription.lua")(json, platform, core, device,
+    dofile("luci/runtime/server_protocols.lua")(json, core), dofile("luci/runtime/tunnel_profiles.lua")(json, core))
 local subscription = {
     permitted = permitted,
-    parse_reserve = dofile("luci/runtime/subscription.lua")(json, platform, core, device).parse_reserve,
+    parse_reserve = parser.parse_reserve, details = parser.details, endpoint = parser.endpoint,
     fetch = function(url, hosts, approved)
         local host, err = permitted(url, hosts, approved)
         if not host then return nil, err end
@@ -496,6 +498,7 @@ metadata_fixture = json.object({ provider = "Тестовый провайдер
     supportId = "sample-42", privateField = fixture_url })
 fresh = assert(handle("subscription", { url = fixture_url }))
 assert(fresh.host == fixture_host and fresh.metadata.supportId == "sample-42" and not fresh.url)
+assert(fresh.servers[1].details.protocol == "VLESS" and fresh.servers[1].details.security == "REALITY")
 assert(fresh.metadata.limitBytes == 0 and not fresh.metadata.privateField)
 local active_id = fresh.servers[1].id
 assert(handle("connect", { snapshot = fresh.snapshot, server = active_id }).state == "connected")
@@ -869,8 +872,8 @@ do
     assert(handle("remove_subscription", {}).failover == nil and not files[settings])
     require_single_xray, active_response, rejected_links, reserve_probes = false, nil, nil, nil
 
-    local original_link = "vless://first@primary.example.invalid:443#Primary"
-    local changed_link = "vless://second@primary.example.invalid:443#Primary"
+    local original_link = "vless://11111111-1111-4111-8111-111111111111@primary.example.invalid:443#Primary"
+    local changed_link = "vless://22222222-2222-4222-8222-222222222222@primary.example.invalid:443#Primary"
     refresh_fixture = {
         { name = "Primary", link = original_link }, { name = "Backup", link = second_link },
     }

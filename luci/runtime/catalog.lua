@@ -18,6 +18,16 @@ return function(json, platform, core, subscription, state, policy)
         if next(result) then return result end
     end
 
+    local function skipped_counts(value)
+        if not json.is_object(value) then return nil end
+        local result = json.object()
+        for _, field in ipairs({ "invalid", "unsupported", "limit" }) do
+            local count = json.integer(value[field])
+            if count and count > 0 then result[field] = count end
+        end
+        if next(result) then return result end
+    end
+
     local function subscription_host(value)
         local host = value.url:match("^[Hh][Tt][Tt][Pp][Ss]://([A-Za-z0-9.%-]+)")
         if host and core.valid_domain(host) then return host:lower() end
@@ -72,14 +82,14 @@ return function(json, platform, core, subscription, state, policy)
     end
 
     local function reserve_server(reserve)
-        return { id = reserve.id, name = reserve.name, link = reserve.link, source = "reserve", routing = reserve.routing }
+        return { id = reserve.id, name = reserve.name, link = reserve.link, format = reserve.format, source = "reserve", routing = reserve.routing }
     end
 
     local function selected_server(previous)
         if previous and previous.activeSource == "reserve" then
             return reserve_server(previous.reserve)
         elseif previous and previous.url then
-            return { id = previous.serverId, name = previous.serverName, link = previous.link,
+            return { id = previous.serverId, name = previous.serverName, link = previous.link, format = previous.serverFormat,
                 url = previous.url, sourceHost = previous.sourceHost }
         end
     end
@@ -87,18 +97,10 @@ return function(json, platform, core, subscription, state, policy)
     local function public_servers(value)
         local list = json.array()
         for _, entry in ipairs(value.servers) do
-            list[#list + 1] = json.object({ id = entry.id, name = entry.name })
+            list[#list + 1] = json.object({ id = entry.id, name = entry.name,
+                details = subscription.details(entry.link, entry.format, entry.summary) })
         end
         return list
-    end
-
-    local function server_endpoint(link)
-        local scheme, authority = link:match("^([a-z0-9]+)://[^@/?#]+@([^/?#]+)")
-        if not authority then return nil end
-        if scheme == "hy2" then scheme = "hysteria2" end
-        local host, port = authority:match("^([A-Za-z0-9.%-]+):([1-9]%d*)$")
-        if not host and scheme == "hysteria2" then host, port = authority:match("^([A-Za-z0-9.%-]+)$"), "443" end
-        if host then return scheme .. "://" .. host:lower() .. ":" .. port end
     end
 
     local function match_server(servers, previous, allow_changed)
@@ -107,11 +109,11 @@ return function(json, platform, core, subscription, state, policy)
             if server.link == previous.link then return server end
         end
         if not allow_changed or previous.serverName:match("^Сервер %d+$") then return nil end
-        local endpoint = server_endpoint(previous.link)
+        local endpoint = subscription.endpoint(previous.link)
         if not endpoint then return nil end
         local match
         for _, server in ipairs(servers) do
-            if server.name == previous.serverName and server_endpoint(server.link) == endpoint then
+            if server.name == previous.serverName and subscription.endpoint(server.link) == endpoint then
                 if match then return nil end
                 match = server
             end
@@ -138,9 +140,9 @@ return function(json, platform, core, subscription, state, policy)
                     and (server.link == entry.link or not used_links[server.link])
                 if usable then
                     used_ids[server.id], used_links[server.link] = true, true
-                    members[i] = json.object({ id = server.id, name = server.name, link = server.link, available = true })
+                    members[i] = json.object({ id = server.id, name = server.name, link = server.link, format = server.format, available = true })
                 else
-                    members[i] = json.object({ id = entry.id, name = entry.name, link = entry.link, available = false })
+                    members[i] = json.object({ id = entry.id, name = entry.name, link = entry.link, format = entry.format, available = false })
                 end
             end
         end
@@ -153,16 +155,18 @@ return function(json, platform, core, subscription, state, policy)
         return true
     end
 
-    local function save_subscription(record, url, source_host, servers, previous, preferred, next_revision, current, offers, metadata)
+    local function save_subscription(record, url, source_host, servers, previous, preferred, next_revision, current, offers, metadata, skipped)
         if current and json.equal(current.routingOffers, offers) and #current.servers == #servers then
             local same = true
             for index, server in ipairs(servers) do
                 local old = current.servers[index]
-                if old.name ~= server.name or old.link ~= server.link
+                if old.name ~= server.name or old.link ~= server.link or old.format ~= server.format
                     or (server == preferred and old.id ~= previous.serverId) then same = false; break end
             end
             if same then
                 current.created, current.revision, current.metadata = platform.uptime(), next_revision, metadata
+                for index, server in ipairs(servers) do current.servers[index].summary = server.summary end
+                current.skipped = skipped_counts(skipped)
                 if not record.write(current) then return nil end
                 return current
             end
@@ -178,7 +182,7 @@ return function(json, platform, core, subscription, state, policy)
             servers[index] = json.object(server)
         end
         local value = { snapshot = snapshot, url = url, servers = json.array(servers), created = platform.uptime(),
-            sourceHost = source_host, revision = next_revision, routingOffers = offers, metadata = metadata }
+            sourceHost = source_host, revision = next_revision, routingOffers = offers, metadata = metadata, skipped = skipped_counts(skipped) }
         if record.write(value) then return value end
     end
 
@@ -203,7 +207,7 @@ return function(json, platform, core, subscription, state, policy)
         local source_host = confirm_host
             or (previous and previous.url == url and previous.sourceHost)
             or (current and current.url == url and current.sourceHost) or nil
-        local servers, fetch_error, offers, metadata = subscription.fetch(
+        local servers, fetch_error, offers, metadata, skipped = subscription.fetch(
             url, config.hosts, source_host, config.value.subscriptionUserAgent)
         if not servers then return nil, fetch_error end
         local preferred = previous and previous.url == url and match_server(servers, previous, true)
@@ -213,13 +217,13 @@ return function(json, platform, core, subscription, state, policy)
             record, source_host = refresh_cache, previous.sourceHost
         end
         local value = save_subscription(record, url, source_host, servers, previous, preferred, next_revision,
-            nil, offers, subscription_metadata(metadata))
+            nil, offers, subscription_metadata(metadata), skipped)
         if not value then return nil, "storage_error" end
         local synced, sync_error = sync(previous, value)
         if not synced then return nil, sync_error end
         local response = policy.choices(value, config)
         response.snapshot, response.servers = value.snapshot, public_servers(value)
-        response.host, response.metadata = subscription_host(value), value.metadata
+        response.host, response.metadata, response.skipped = subscription_host(value), value.metadata, value.skipped
         response.preferredServerId = preferred and previous.serverId or nil
         return response
     end
@@ -236,7 +240,7 @@ return function(json, platform, core, subscription, state, policy)
             and params.server == previous.serverId then
             local allowed, denied = subscription.permitted(previous.url, hosts, previous.sourceHost)
             if not allowed then return nil, denied end
-            return { id = previous.serverId, name = previous.serverName, link = previous.link,
+            return { id = previous.serverId, name = previous.serverName, link = previous.link, format = previous.serverFormat,
                 url = previous.url, sourceHost = previous.sourceHost, metadata = previous.metadata }
         end
         if err then return nil, err end
@@ -246,7 +250,7 @@ return function(json, platform, core, subscription, state, policy)
             if not allowed then return nil, denied end
             for _, server in ipairs(value.servers) do
                 if server.id == params.server then
-                    return { id = server.id, name = server.name, link = server.link,
+                    return { id = server.id, name = server.name, link = server.link, format = server.format,
                         url = value.url, sourceHost = value.sourceHost, routingOffers = value.routingOffers,
                         metadata = subscription_metadata(value.metadata) }
                 end
@@ -267,6 +271,7 @@ return function(json, platform, core, subscription, state, policy)
         if current and current.url == displayed.url then
             info.snapshot = current.snapshot
             info.servers = public_servers(current)
+            info.skipped = skipped_counts(current.skipped)
             info.metadata = subscription_metadata(current.metadata)
             local config = policy.read()
             if config then
@@ -274,7 +279,8 @@ return function(json, platform, core, subscription, state, policy)
             end
         elseif previous and previous.url then
             info.snapshot = previous.primarySnapshot or previous.generation
-            info.servers = json.array({ json.object({ id = previous.serverId, name = previous.serverName }) })
+            info.servers = json.array({ json.object({ id = previous.serverId, name = previous.serverName,
+                details = subscription.details(previous.link, previous.serverFormat) }) })
             info.savedOnly = true
             info.metadata = subscription_metadata(previous.metadata)
         end
@@ -282,19 +288,19 @@ return function(json, platform, core, subscription, state, policy)
     end
 
     local function fetch_refresh(previous, config)
-        local servers, fetch_error, offers, metadata = subscription.fetch(
+        local servers, fetch_error, offers, metadata, skipped = subscription.fetch(
             previous.url, config.hosts, previous.sourceHost, config.value.subscriptionUserAgent)
         if not servers then return nil, fetch_error end
         local selected = match_server(servers, previous, true)
         local current = refreshed(previous)
         local next_revision = math.max(revision(current), revision(cache(manual_cache, previous.url))) + 1
         return { servers = servers, selected = selected, current = current, revision = next_revision,
-            offers = offers, metadata = metadata }
+            offers = offers, metadata = metadata, skipped = skipped }
     end
 
     local function save_refresh(previous, refresh)
         return save_subscription(refresh_cache, previous.url, previous.sourceHost, refresh.servers, previous,
-            refresh.selected, refresh.revision, refresh.current, refresh.offers, subscription_metadata(refresh.metadata))
+            refresh.selected, refresh.revision, refresh.current, refresh.offers, subscription_metadata(refresh.metadata), refresh.skipped)
     end
 
     local function clear()

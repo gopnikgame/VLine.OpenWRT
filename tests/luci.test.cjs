@@ -69,7 +69,8 @@ const luaHarness = [
     '                    return { snapshot = "fixture", servers = json.array() }',
     '                end',
     '                if action == "save_reserve" then',
-    '                    assert(params.link:match("^vless://") and params.snapshot == fixture.expectedActive)',
+    '                    assert(params.link == (fixture.expectedParams and fixture.expectedParams.link or "vless://synthetic"))',
+    '                    assert(params.snapshot == fixture.expectedActive)',
     '                    return { state = "disconnected", reserve = json.object({ id = "reserve-fixture",',
     '                        name = params.name, snapshot = "reserve-fixture" }) }',
     '                end',
@@ -396,6 +397,14 @@ test('LuCI reserve mutations enforce authenticated POST and bounded form fields'
     const expected = [200, { ok: true, state: 'disconnected', reserve: { id: snapshot, name: save.name, snapshot } }];
     assert.deepEqual(call(save, { method: 'save_reserve' }), expected);
     assert.deepEqual(call({ ...save, snapshot }, { method: 'save_reserve', expectedActive: snapshot }), expected);
+    const wg = '[Interface]\r\nAddress = 10.0.0.2/32\r\n\r\n[Peer]\r\nEndpoint = node.example.invalid:51820';
+    const maxProfile = wg + '\n#' + 'a'.repeat(65536 - Buffer.byteLength(wg) - 2);
+    for (const link of [wg, '{\n\t"protocol": "masque"\n}', maxProfile]) {
+        assert.deepEqual(call({ ...save, link }, { method: 'save_reserve', expectedParams: { link } }), expected);
+    }
+    const packed = 'base64url:' + Buffer.from(maxProfile).toString('base64url');
+    assert.deepEqual(call({ ...save, link: packed }, { method: 'save_reserve', expectedParams: { link: maxProfile } }), expected);
+    assert.equal(call(save, { method: 'save_reserve', env: { CONTENT_LENGTH: String(96 * 1024 + 1) }, noParse: true })[0], 413);
     assert.deepEqual(call({ token, snapshot }, { method: 'remove_reserve' }), [200, { ok: true, state: 'disconnected' }]);
     for (const [method, params] of [['save_reserve', save], ['remove_reserve', { token, snapshot }]]) {
         assert.equal(call(params, { method, context: { authuser: 'operator' }, noParse: true })[0], 403);
@@ -405,7 +414,7 @@ test('LuCI reserve mutations enforce authenticated POST and bounded form fields'
         assert.deepEqual(call(params, { method, failure: 'stale_snapshot' }), [409, { ok: false, error: 'stale_snapshot' }]);
     }
     for (const fields of [{ name: '' }, { name: 'Я'.repeat(81) }, { name: 'Bad\rName' },
-        { link: 'vless://one\nvless://two' }, { link: 'a'.repeat(8193) }, { link: [save.link] },
+        { link: 'bad\u0001link' }, { link: 'a'.repeat(65537) }, { link: 'base64url:' + 'a'.repeat(87400) }, { link: [save.link] },
         { snapshot: 'a/b' }, { snapshot: null }, { extra: '1' }]) {
         assert.equal(call({ ...save, ...fields }, { method: 'save_reserve' })[0], 400);
     }

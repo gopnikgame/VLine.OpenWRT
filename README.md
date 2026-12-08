@@ -1,6 +1,6 @@
 # VPN-маршрутизация для OpenWrt
 
-Дополнение LuCI подключает устройства локальной сети к VPN через Xray. Можно добавить свою HTTPS-подписку, проверить серверы по HTTP HEAD, выбрать активный сервер и настроить резервное подключение. Поддерживаются VLESS с TLS или REALITY и Hysteria2 с TLS. Для подключения нужен публичный IPv4 сервера.
+Дополнение LuCI подключает устройства локальной сети к VPN через Xray. Можно добавить свою HTTPS-подписку, проверить серверы по HTTP HEAD, выбрать активный сервер и настроить резервное подключение. Поддерживаются VLESS, Hysteria2, VMess, Trojan, Shadowsocks, SOCKS5, HTTP/HTTPS, WireGuard и MASQUE. В списке под названием сервера показаны протокол, транспорт и защита. [Форматы ссылок и файлов](docs/transport-profiles.md) Для подключения нужен публичный IPv4 сервера.
 
 [Исходный репозиторий](https://github.com/gopnikgame/VLine.OpenWRT) · [Лицензия](LICENSE) · [Полная инструкция по установке](install/README.md)
 
@@ -40,7 +40,7 @@ git clone https://github.com/gopnikgame/VLine.OpenWRT.git
 cd VLine.OpenWRT
 mkdir -p build
 python3 luci/build-ipk.py build
-python3 install/build-bundle.py build/luci-app-vpn-routing_0.3.19-3_all.ipk build/vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py build/luci-app-vpn-routing_0.4.0-1_all.ipk build/vpn-routing-bundle --arch x86_64
 ```
 
 Для AX6S и совместимой сборки Cudy укажите `--arch aarch64_cortex-a53`. Каталог `build/vpn-routing-bundle` до сборки должен отсутствовать. Сохраните SHA-256 манифеста, напечатанный сборщиком, и скопируйте комплект на роутер в `/tmp/vpn-routing-bundle`.

@@ -5,19 +5,19 @@
 'require vpn-routing.reserve as reserveView';
 'require vpn-routing.failover as failoverView';
 
-const { PREFIX, text, setStatus, post, validServerId, validServerName } = common;
+const { PREFIX, text, setStatus, post, validServerId, validServerName, serverDetails } = common;
 
 const failures = new Map(Object.entries({
 	invalid_url: 'Нужна ссылка HTTPS на стандартном порту, без имени пользователя и пароля.',
 	source_not_allowed: 'Источник подписки не подтверждён. Проверьте домен ссылки.',
 	subscription_unavailable: 'Источник подписки не ответил. Проверьте ссылку и повторите запрос.',
 	subscription_missing: 'Подписка не найдена. Обновите статус или добавьте ссылку заново.',
-	unsupported_subscription: 'Проверьте формат профилей и User-Agent в разделе «Настройки → Подписка».',
+	unsupported_subscription: 'В подписке нет поддерживаемых серверов. Проверьте формат профилей и User-Agent в разделе «Настройки → Подписка».',
 	hwid_limit_reached: 'Достигнут лимит устройств для этой подписки. Освободите место в списке устройств или обратитесь в поддержку.',
 	hwid_rejected: 'Сервис подписки отклонил HWID роутера. Проверьте ссылку или обратитесь в поддержку.',
 	hwid_unavailable: 'HWID роутера недоступен. Проверьте идентификатор во вкладке «Настройки».',
 	subscription_busy: 'Сначала отключите VPN Routing, чтобы изменить подписку.',
-	reserve_busy: 'Отключите VPN Routing или переключитесь на другой сервер, чтобы изменить ссылку или правила Happ.',
+	reserve_busy: 'Отключите VPN Routing или переключитесь на другой сервер, чтобы изменить профиль или правила Happ.',
 	invalid_reserve_name: 'Укажите короткое название без ссылок и ключей.',
 	failover_invalid: 'Проверьте основной сервер и порядок резервов.',
 	failover_unavailable: 'Подключитесь через сохранённую подписку и повторите настройку авторезерва.',
@@ -100,6 +100,8 @@ function connectionPanel() {
 		id: PREFIX + 'connection-status', role: 'status', 'aria-atomic': 'true', 'data-state': 'busy',
 	});
 	const serverName = text('p', 'vpn-routing-connection-name', '', { hidden: '' });
+	const activeDetails = text('p', 'vpn-routing-server-details', '', { hidden: '' });
+	const activeServer = E('div', { class: 'vpn-routing-server-identity', hidden: '' }, [serverName, activeDetails]);
 	const failoverStatus = text('p', 'vpn-routing-hint', '', { role: 'status', 'aria-atomic': 'true', hidden: '' });
 	const notice = text('p', 'vpn-routing-hint', '', { role: 'status', hidden: '' });
 	const refresh = text('button', 'vpn-routing-button', 'Обновить', { type: 'button', 'aria-label': 'Обновить статус подключения' });
@@ -111,7 +113,7 @@ function connectionPanel() {
 		E('div', { class: 'vpn-routing-section-heading' }, [
 			text('h2', '', 'Статус подключения', { id: PREFIX + 'connection-title' }), refresh,
 		]),
-		status, serverName, failoverStatus,
+		status, activeServer, failoverStatus,
 	]);
 	const node = E('div', { class: 'vpn-routing-workbench' }, [sources, result]);
 
@@ -169,7 +171,8 @@ function connectionPanel() {
 			row.input.disabled = active !== '' && active !== 'probe';
 			row.node.dataset.selected = String(row.input.checked);
 			row.badge.hidden = !isActive;
-			row.input.setAttribute('aria-describedby', [row.source?.id, row.result.id, isActive && row.badge.id].filter(Boolean).join(' '));
+			row.input.setAttribute('aria-describedby', [row.details && row.info.id, row.source?.id, row.result.id,
+				isActive && row.badge.id].filter(Boolean).join(' '));
 		}
 	}
 
@@ -184,6 +187,10 @@ function connectionPanel() {
 		serverName.textContent = connected ? 'Активный сервер — ' + connection.serverName
 			: degraded || restoring ? 'Последний сервер — ' + connection.serverName : '';
 		serverName.hidden = !serverName.textContent;
+		activeDetails.textContent = serverName.hidden ? ''
+			: serverDetails(connection.serverDetails) || rows.get(connection.serverId)?.details || '';
+		activeDetails.hidden = !activeDetails.textContent;
+		activeServer.hidden = serverName.hidden;
 		const plan = confirmed && connection.failover;
 		failoverStatus.hidden = !plan?.enabled;
 		if (plan?.enabled) {
@@ -210,20 +217,25 @@ function connectionPanel() {
 			entries.push(reserve);
 		const next = new Map();
 		for (const server of entries) {
+			const details = serverDetails(server.details);
 			const existing = rows.get(server.id);
 			if (existing?.snapshot === server.snapshot && existing.name === server.name) {
+				existing.details = existing.info.textContent = details;
+				existing.info.hidden = !details;
 				next.set(server.id, existing);
 				continue;
 			}
 			const name = text('bdi', 'vpn-routing-server-name', server.name, { id: PREFIX + 'name-' + server.id });
+			const info = text('span', 'vpn-routing-server-details', details, { id: PREFIX + 'details-' + server.id });
+			info.hidden = !details;
 			const result = text('span', 'vpn-routing-server-result', 'Не проверен', { id: PREFIX + 'head-' + server.id });
 			const badge = text('span', 'vpn-routing-server-active', 'Активный', { id: PREFIX + 'active-' + server.id, hidden: '' });
-			const source = server === reserve ? text('span', 'vpn-routing-server-source', 'По ссылке', { id: PREFIX + 'source-' + server.id }) : null;
+			const source = server === reserve ? text('span', 'vpn-routing-server-source', 'Отдельный сервер', { id: PREFIX + 'source-' + server.id }) : null;
 			const input = E('input', {
 				type: 'radio', name: PREFIX + 'server', value: server.id, 'aria-labelledby': name.id,
 			});
 			const row = E('label', { class: 'vpn-routing-server-row' }, [
-				input, E('span', { class: 'vpn-routing-server-identity' }, [name, ...(source ? [source] : []), badge]), result,
+				input, E('span', { class: 'vpn-routing-server-identity' }, [name, info, ...(source ? [source] : []), badge]), result,
 			]);
 			input.addEventListener('change', () => {
 				if (input.checked) {
@@ -231,13 +243,15 @@ function connectionPanel() {
 					updateActions();
 				}
 			});
-			next.set(server.id, { input, node: row, result, badge, source, name: server.name, snapshot: server.snapshot });
+			next.set(server.id, { input, node: row, result, badge, source, info, details, name: server.name, snapshot: server.snapshot });
 		}
 		rows = next;
 		failover.setCatalog(rows, subscriptionServers?.snapshot);
 		selected = rows.has(preferred) ? preferred : rows.has(fallback) ? fallback
 			: connection && connection.state !== 'disconnected' ? '' : rows.keys().next().value || '';
-		serverList.replaceChildren(...Array.from(rows.values(), row => row.node));
+		const nodes = Array.from(rows.values(), row => row.node);
+		if (serverList.children.length !== nodes.length || nodes.some((row, i) => row !== serverList.children[i]))
+			serverList.replaceChildren(...nodes);
 		probeProgress.hidden = true;
 		controls.hidden = !rows.size;
 		updateActions();
@@ -280,6 +294,8 @@ function connectionPanel() {
 		subscriptionServers = data;
 		subscription.setCatalog(data);
 		renderServers(preferred, fallback);
+		if (connection)
+			updateConnection();
 	}
 
 	function setConnection(data, preferReserve, committedFailover) {
@@ -301,8 +317,9 @@ function connectionPanel() {
 			hasSubscription = data.hasSubscription;
 		else if (data.subscription)
 			hasSubscription = true;
-		if (reserve?.snapshot !== saved?.snapshot) {
-			reserve = saved ? { id: saved.id, snapshot: saved.snapshot, name: saved.name } : null;
+		if (reserve?.snapshot !== saved?.snapshot || reserve?.name !== saved?.name ||
+		    serverDetails(reserve?.details) !== serverDetails(saved?.details)) {
+			reserve = saved ? { id: saved.id, snapshot: saved.snapshot, name: saved.name, details: saved.details } : null;
 			renderServers(preferReserve ? reserve?.id : selected, data.serverId);
 		}
 		if (reserve)
@@ -467,6 +484,8 @@ function connectionPanel() {
 				if (reserveRoutingMutation) {
 					reserveEditor.finishRouting(Boolean(values.routingLink));
 				} else if (reserveMutation) {
+					if (action === 'save_reserve')
+						reserveEditor.finishSave();
 					setStatus(reserveEditor.status, 'ready', action === 'save_reserve' ? 'Сервер сохранён.' : 'Сервер удалён.');
 				}
 				if (failoverMutation)

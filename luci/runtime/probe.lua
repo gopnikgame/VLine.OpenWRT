@@ -75,7 +75,10 @@ local function has_unsupported_options(link)
     return false
 end
 
-return function(json, platform, core, hysteria_auth)
+local probe_protocols = { vless = true, hysteria = true, vmess = true, shadowsocks = true, trojan = true,
+    socks = true, http = true, wireguard = true, masque = true }
+
+return function(json, platform, core, hysteria_auth, shares, tunnels)
     local converter = platform.dependency("vless2json.sh")
     local xray = platform.dependency("xray")
 
@@ -226,7 +229,13 @@ return function(json, platform, core, hysteria_auth)
         end
         local vless = link:match("^vless://")
         local auth = not vless and hysteria_auth and hysteria_auth(link)
-        if (vless and has_unsupported_options(link)) or (not vless and not auth) then return nil, "invalid_server" end
+        if not vless and not auth then
+            local parser = link:match("^xray%-profile://") and tunnels or shares
+            local result = parser and parser.outbound(link, pinned_ipv4)
+            if result then return result end
+            return nil, "invalid_server"
+        end
+        if vless and has_unsupported_options(link) then return nil, "invalid_server" end
         if not platform.executable(converter) then return nil, "dependency_missing" end
         local source, template, rendered = dir .. "/selected.link", dir .. "/vless-template.json", dir .. "/outbound.json"
         -- The converter treats a literal plus as a form-encoded space.
@@ -313,7 +322,7 @@ return function(json, platform, core, hysteria_auth)
 
     local function check(selected, url)
         if not json.is_object(selected) or selected.tag ~= "proxy"
-            or (selected.protocol ~= "vless" and selected.protocol ~= "hysteria") then
+            or not probe_protocols[selected.protocol] then
             return nil, "invalid_server"
         end
         if not platform.executable(xray) or not platform.executable(CURL) then return nil, "dependency_missing" end

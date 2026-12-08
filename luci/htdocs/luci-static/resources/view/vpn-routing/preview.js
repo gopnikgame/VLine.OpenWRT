@@ -11,7 +11,7 @@ function application() {
 	const connection = connectionView.create();
 	const settings = settingsView.create(connection.refresh);
 	const tabs = [
-		{ key: 'connection', title: 'Подключение', hint: 'Выберите сервер подписки или добавьте ссылку VLESS.', content: connection.node },
+		{ key: 'connection', title: 'Подключение', hint: 'Выберите сервер из подписки или добавьте свой.', content: connection.node },
 		{ key: 'settings', title: 'Настройки', hint: 'Маршрутизация, локальный DNS и устройства в сети.', content: settings.node },
 	];
 	const tablist = E('div', { class: 'vpn-routing-tabs', role: 'tablist', 'aria-label': 'Разделы VPN Routing' });

@@ -36,9 +36,9 @@ const demoRules = [
   {tag:'direct',kind:'ip',values:['192.0.2.8/32', 'geoip:private']},
 ];
 const demoServers = [
-  {id:'lab-a',name:'Тестовый сервер A'},
-  {id:'lab-b',name:'Тестовый сервер B'},
-  {id:'lab-c',name:'Тестовый сервер C'},
+  {id:'lab-a',name:'Тестовый сервер A',details:{protocol:'VLESS',transport:'TCP',security:'REALITY',format:'JSON'}},
+  {id:'lab-b',name:'Тестовый сервер B',details:{protocol:'Hysteria2',transport:'QUIC',security:'TLS'}},
+  {id:'lab-c',name:'Тестовый сервер C',details:{protocol:'HTTP',transport:'TCP',tcpOnly:true}},
 ];
 const samples = {
   'lab-a': {result:'response',httpCode:204,elapsedMs:148},
@@ -49,6 +49,8 @@ const jsonResponse = (value, status=200) => new Response(JSON.stringify(value), 
 let demoList = null;
 let snapshotVersion = 0;
 let connected = null;
+let reserve = null;
+let savedSubscription = false;
 let capture = {mode:'all',interface:'br-lan'};
 let routing = null;
 let visionUdp443 = false;
@@ -61,8 +63,31 @@ const networks = [
 function connection() {
   const hasSubscription = demoList !== null;
   const plan = failover && {...failover,state:connected && failover.enabled ? 'monitoring' : 'idle'};
-  return connected ? {state:'connected',serverId:connected.id,serverName:connected.name,hasSubscription,failover:plan}
-    : {state:'disconnected',hasSubscription,failover:plan,canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
+  const shared = {hasSubscription,hasSavedSubscription:savedSubscription,reserve,failover:plan};
+  return connected ? {...shared,state:'connected',serverId:connected.id,serverName:connected.name,
+    serverDetails:connected.details,activeSource:connected === reserve ? 'reserve' : 'subscription'}
+    : {...shared,state:'disconnected',canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
+}
+function fixtureDetails(value) {
+  if (value.startsWith('base64url:')) {
+    const bytes = atob(value.slice(10).replace(/-/g, '+').replace(/_/g, '/'));
+    value = new TextDecoder().decode(Uint8Array.from(bytes, ch => ch.charCodeAt(0)));
+  }
+  if (/^\s*\[Interface\]/im.test(value)) return {protocol:'WireGuard',format:'CONF'};
+  let protocol, format;
+  if (/^\s*[[{]/.test(value)) {
+    try {
+      const data = JSON.parse(value);
+      const profile = Array.isArray(data) ? data[0] : data;
+      protocol = (profile?.outbounds?.[0]?.protocol || profile?.protocol || '').toLowerCase();
+      format = 'JSON';
+    } catch { return null; }
+  } else {
+    protocol = value.match(/^([a-z0-9]+):\/\//i)?.[1].toLowerCase();
+  }
+  const labels = new Map(Object.entries({vless:'VLESS',vmess:'VMess',trojan:'Trojan',ss:'Shadowsocks',shadowsocks:'Shadowsocks',
+    hysteria:'Hysteria2',hy2:'Hysteria2',hysteria2:'Hysteria2',http:'HTTP',https:'HTTPS',socks:'SOCKS5',socks5:'SOCKS5',masque:'MASQUE',wireguard:'WireGuard'}));
+  return labels.has(protocol) ? {protocol:labels.get(protocol),format,tcpOnly:protocol === 'http' || protocol === 'https'} : null;
 }
 function settings() {
   const routingStatus = {state:connected ? routing ? 'applied' : 'default' : 'inactive'};
@@ -85,6 +110,17 @@ globalThis.fetch = async (url, options) => {
   }
   if (action === 'subscription_link')
     return demoList ? jsonResponse({ok:true,url:demoUrl}) : jsonResponse({ok:false,error:'subscription_missing'},409);
+  if (action === 'save_reserve') {
+    const details = fixtureDetails(input.get('link') || '');
+    if (!details) return jsonResponse({ok:false,error:'invalid_server'},422);
+    const id = 'demo-reserve-' + ++snapshotVersion;
+    reserve = {id,snapshot:id,name:input.get('name'),details};
+    return jsonResponse({ok:true,...connection()});
+  }
+  if (action === 'remove_reserve') {
+    reserve = null;
+    return jsonResponse({ok:true,...connection()});
+  }
   if (action === 'settings')
     return settings();
   if (action === 'save_quic') {
@@ -99,7 +135,7 @@ globalThis.fetch = async (url, options) => {
       failover = {...failover,enabled:false,revision};
     } else {
       const ids = (input.get('servers') || '').split(' ');
-      const servers = ids.map(id => demoServers.find(server => server.id === id));
+      const servers = ids.map(id => reserve?.id === id ? reserve : demoServers.find(server => server.id === id));
       if (!demoList || input.get('snapshot') !== demoList.snapshot || servers.length < 2 || servers.length > 4 ||
           new Set(ids).size !== ids.length || servers.some(server => !server))
         return jsonResponse({ok:false,error:'failover_invalid'},422);
@@ -129,7 +165,7 @@ globalThis.fetch = async (url, options) => {
   if (action === 'subscription') {
     if (input.get('url') !== demoUrl && !(input.get('saved') === '1' && demoList))
       return jsonResponse({ok:false,error:'invalid_request'},400);
-    demoList = {snapshot:'demo-list-' + ++snapshotVersion,servers:demoServers,routingSources:['happ','incy'],
+    demoList = {snapshot:'demo-list-' + ++snapshotVersion,servers:demoServers,skipped:{unsupported:1,invalid:1,limit:0},routingSources:['happ','incy'],
       routingSource:demoList?.routingSource,hasManualRouting:!!routing && !routing.fromSubscription};
     return jsonResponse({ok:true,...demoProfile,...demoList});
   }
@@ -137,6 +173,7 @@ globalThis.fetch = async (url, options) => {
     if (connected)
       return jsonResponse({ok:false,error:'subscription_busy'},409);
     demoList = null;
+    savedSubscription = false;
     failover = undefined;
     if (routing?.fromSubscription) routing = null;
     return jsonResponse({ok:true,...connection()});
@@ -148,16 +185,20 @@ globalThis.fetch = async (url, options) => {
       connected = null;
       return jsonResponse({ok:true,...connection()});
     }
-    const server = demoList && input.get('snapshot') === demoList.snapshot &&
-      demoServers.find(item => item.id === input.get('server'));
+    const server = reserve && input.get('snapshot') === reserve.id && input.get('server') === reserve.id ? reserve
+      : demoList && input.get('snapshot') === demoList.snapshot && demoServers.find(item => item.id === input.get('server'));
     if (!server)
       return jsonResponse({ok:false,error:'stale_snapshot'},409);
     if (action === 'probe')
-      return jsonResponse({ok:true,method:'HEAD',serverId:server.id,...samples[server.id]});
+      return jsonResponse({ok:true,method:'HEAD',serverId:server.id,...(samples[server.id] || {result:'response',httpCode:204,elapsedMs:32})});
     if (!capture)
       return jsonResponse({ok:false,error:'capture_not_configured'},503);
     if (server.id === 'lab-c')
       return jsonResponse({ok:false,error:'apply_failed'},503);
+    if (server === reserve) {
+      connected = server;
+      return jsonResponse({ok:true,...connection()});
+    }
     const source = input.get('routingSource') || demoList.routingSource;
     if (!source && !demoList.hasManualRouting)
       return jsonResponse({ok:false,error:'routing_choice_required'},409);
@@ -167,6 +208,7 @@ globalThis.fetch = async (url, options) => {
       demoList.hasManualRouting = false;
     }
     connected = server;
+    savedSubscription = true;
     return jsonResponse({ok:true,...connection()});
   }
   return jsonResponse({ok:false,error:'invalid_request'},404);

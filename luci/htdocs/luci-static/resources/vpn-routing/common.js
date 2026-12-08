@@ -88,9 +88,20 @@ function validServerId(id) {
 	return typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
 }
 
+function serverDetails(details) {
+	if (!details || typeof details !== 'object')
+		return '';
+	const parts = [details.protocol, details.transport, details.security, details.format]
+		.filter(value => typeof value === 'string' && value.length <= 48 &&
+			/^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ()._+/-]*$/.test(value));
+	if (details.tcpOnly === true)
+		parts.push('только TCP');
+	return parts.join(' · ');
+}
+
 function validIPv4(value) {
 	return typeof value === 'string' && /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(value) &&
 		value.split('.').every(octet => Number(octet) <= 255);
 }
 
-return baseclass.extend({ PREFIX, text, setStatus, field, copyField, post, validServerName, validServerId, validIPv4 });
+return baseclass.extend({ PREFIX, text, setStatus, field, copyField, post, validServerName, validServerId, serverDetails, validIPv4 });

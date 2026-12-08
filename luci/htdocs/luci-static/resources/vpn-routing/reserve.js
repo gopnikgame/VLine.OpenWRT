@@ -5,14 +5,36 @@
 const { PREFIX, text, field, setStatus, validServerName } = common;
 
 const HAPP_LINK_LIMIT = 88 * 1024;
+const PROFILE_LIMIT = 65536;
+
+function profileForForm(value) {
+	if (value.length > PROFILE_LIMIT)
+		return null;
+	const bytes = new TextEncoder().encode(value);
+	if (bytes.length > PROFILE_LIMIT)
+		return null;
+	if (new URLSearchParams({ link: value }).toString().length - 'link='.length <= 90000)
+		return value;
+	// Keep an UTF-8 profile below LuCI's form-body limit even after percent encoding.
+	let binary = '';
+	for (const byte of bytes)
+		binary += String.fromCharCode(byte);
+	return 'base64url:' + btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 
 function reservePanel(request, failures) {
 	const reserveName = field('reserve-name', 'Название сервера', { placeholder: 'Мой сервер' });
 	reserveName.input.required = true;
 	reserveName.input.maxLength = 160;
-	const reserveLink = field('reserve-link', 'Ссылка VLESS', { type: 'password', placeholder: 'vless://…' });
+	const reserveLink = field('reserve-link', 'Ссылка или конфигурация сервера', {
+		rows: 3, help: 'Подходят ссылки VLESS, Hysteria2, VMess, Trojan, Shadowsocks, SOCKS5 и HTTP(S), а также профили Xray в JSON, включая MASQUE и WireGuard. Для WireGuard можно вставить конфигурацию .conf целиком.',
+	});
 	reserveLink.input.required = true;
-	reserveLink.input.maxLength = 8192;
+	reserveLink.input.setAttribute('autocorrect', 'off');
+	const profileFile = E('input', { type: 'file', accept: '.conf,.json,.txt,text/plain,application/json', hidden: '' });
+	const openFile = text('button', 'vpn-routing-button', 'Выбрать файл', {
+		type: 'button', 'aria-describedby': reserveLink.description.id, 'aria-controls': reserveLink.input.id,
+	});
 	const saveReserve = text('button', 'vpn-routing-button', 'Сохранить сервер', {
 		id: PREFIX + 'save-reserve', type: 'submit', disabled: '',
 	});
@@ -25,8 +47,8 @@ function reservePanel(request, failures) {
 	});
 	const reserveForm = E('form', { class: 'vpn-routing-advanced-body vpn-routing-connection-form', novalidate: '',
 		'aria-labelledby': PREFIX + 'reserve-title' }, [
-		reserveHint, reserveName.node, reserveLink.node,
-		E('div', { class: 'vpn-routing-actions' }, [saveReserve, removeReserve]), reserveStatus,
+		reserveHint, reserveName.node, reserveLink.node, profileFile,
+		E('div', { class: 'vpn-routing-actions' }, [openFile, saveReserve, removeReserve]), reserveStatus,
 	]);
 	const reserveRouting = field('reserve-routing', 'Маршрутизация Happ', {
 		rows: 2, placeholder: 'happ://routing/onadd/…', help: 'Вставьте ссылку Happ или Base64 профиля для этого сервера.',
@@ -42,34 +64,100 @@ function reservePanel(request, failures) {
 		id: PREFIX + 'reserve-routing-status', role: 'status', 'aria-atomic': 'true',
 	});
 	const reserveRoutingForm = E('form', { class: 'vpn-routing-advanced-body vpn-routing-connection-form', hidden: '',
-		'aria-label': 'Правила сервера по ссылке' }, [
+		'aria-label': 'Правила отдельного сервера' }, [
 		reserveRouting.node, E('div', { class: 'vpn-routing-actions' }, [saveReserveRouting, removeReserveRouting]), reserveRoutingStatus,
 	]);
 	const reserveEditor = E('details', { class: 'vpn-routing-advanced' }, [
-		text('summary', '', 'Сервер по ссылке VLESS', { id: PREFIX + 'reserve-title' }), reserveForm, reserveRoutingForm,
+		text('summary', '', 'Отдельный сервер', { id: PREFIX + 'reserve-title' }), reserveForm, reserveRoutingForm,
 	]);
 	let reserve = null;
+	let reader = null;
+	let locked = true;
+
+	function clearReader() {
+		if (reader) {
+			reader.onload = reader.onerror = null;
+			reader.abort();
+			reader = null;
+		}
+		saveReserve.disabled = locked;
+	}
+
+	function profileError(message) {
+		reserveLink.input.setAttribute('aria-invalid', 'true');
+		reserveLink.input.setAttribute('aria-describedby', reserveLink.description.id + ' ' + reserveStatus.id);
+		setStatus(reserveStatus, 'error', message);
+		reserveLink.input.focus();
+	}
+
+	function clearProfileError() {
+		reserveLink.input.removeAttribute('aria-invalid');
+		reserveLink.input.setAttribute('aria-describedby', reserveLink.description.id);
+	}
+
+	openFile.addEventListener('click', () => profileFile.click());
+	profileFile.addEventListener('change', () => {
+		const file = profileFile.files[0];
+		profileFile.value = '';
+		clearReader();
+		if (!file || locked)
+			return;
+		if (file.size > PROFILE_LIMIT) {
+			profileError('Выберите файл размером до 64 КиБ.');
+			return;
+		}
+		reader = new FileReader();
+		saveReserve.disabled = true;
+		reader.onload = () => {
+			reserveLink.input.value = reader.result;
+			reader = null;
+			saveReserve.disabled = locked;
+			clearProfileError();
+			setStatus(reserveStatus, 'idle', 'Файл открыт. Проверьте профиль и сохраните сервер.');
+			reserveLink.input.focus();
+		};
+		reader.onerror = () => {
+			reader = null;
+			saveReserve.disabled = locked;
+			profileError('Не удалось прочитать файл. Откройте его ещё раз или вставьте текст.');
+		};
+		reader.readAsText(file, 'UTF-8');
+	});
+	reserveLink.input.addEventListener('input', () => {
+		clearReader();
+		clearProfileError();
+		setStatus(reserveStatus, 'idle', '');
+	});
+	reserveName.input.addEventListener('input', () => {
+		reserveName.input.removeAttribute('aria-invalid');
+		reserveName.input.removeAttribute('aria-describedby');
+	});
 
 	reserveForm.addEventListener('submit', event => {
 		event.preventDefault();
-		const name = reserveName.input.value.trim();
-		const link = reserveLink.input.value.trim();
-		reserveName.input.value = '';
-		reserveLink.input.value = '';
 		if (saveReserve.disabled)
 			return;
+		const name = reserveName.input.value.trim();
+		const profile = reserveLink.input.value.trim();
 		if (!validServerName(name) || new TextEncoder().encode(name).length > 160) {
+			reserveName.input.setAttribute('aria-invalid', 'true');
+			reserveName.input.setAttribute('aria-describedby', reserveStatus.id);
 			setStatus(reserveStatus, 'error', failures.get('invalid_reserve_name'));
 			reserveName.input.focus();
-		} else if (link.length > 8192 || !link.startsWith('vless://') || /[\r\n]/.test(link)) {
-			setStatus(reserveStatus, 'error', 'Вставьте одну полную ссылку VLESS.');
-			reserveLink.input.focus();
+		} else if (!profile) {
+			profileError('Вставьте ссылку, JSON или конфигурацию WireGuard.');
 		} else {
+			const link = profileForForm(profile);
+			if (link === null) {
+				profileError('Размер профиля превышает 64 КиБ.');
+				return;
+			}
+			clearProfileError();
 			request('save_reserve', { name, link, ...(reserve ? { snapshot: reserve.snapshot } : {}) });
 		}
 	});
 	removeReserve.addEventListener('click', () => {
-		if (reserve && !removeReserve.disabled && window.confirm('Удалить сервер по ссылке и его правила Happ?'))
+		if (reserve && !removeReserve.disabled && window.confirm('Удалить отдельный сервер и его правила Happ?'))
 			request('remove_reserve', { snapshot: reserve.snapshot });
 	});
 	reserveRoutingForm.addEventListener('submit', event => {
@@ -97,21 +185,31 @@ function reservePanel(request, failures) {
 		node: reserveEditor,
 		status: reserveStatus,
 		routingStatus: reserveRoutingStatus,
+		finishSave() {
+			reserveLink.input.value = '';
+			clearProfileError();
+		},
 		update(saved, confirmed, busy, reserveLocked) {
 			if (reserve?.snapshot !== saved?.snapshot) {
+				clearReader();
 				reserveName.input.value = saved?.name || '';
 				reserveLink.input.value = '';
 				reserveRouting.input.value = '';
+				clearProfileError();
 				setStatus(reserveRoutingStatus, 'idle', '');
 			}
 			reserve = saved;
+			locked = busy || !confirmed || reserveLocked;
+			if (locked && reader)
+				clearReader();
 			reserveName.input.readOnly = reserveLink.input.readOnly = busy || reserveLocked;
-			saveReserve.disabled = busy || !confirmed || reserveLocked;
+			openFile.disabled = locked;
+			saveReserve.disabled = locked || Boolean(reader);
 			removeReserve.hidden = !reserve;
-			removeReserve.disabled = saveReserve.disabled;
+			removeReserve.disabled = locked;
 			reserveHint.textContent = reserveLocked ? failures.get('reserve_busy')
-				: reserve ? 'Чтобы заменить сервер, вставьте новую ссылку VLESS.'
-				: 'Добавьте сервер VLESS для подключения без подписки или для авторезерва.';
+				: reserve ? 'Чтобы заменить сервер, вставьте новый профиль или выберите файл.'
+				: 'Добавьте сервер для подключения без подписки или для авторезерва.';
 			reserveRoutingForm.hidden = !reserve;
 			reserveRouting.input.readOnly = busy || reserveLocked;
 			reserveRouting.description.textContent = reserve?.hasRouting

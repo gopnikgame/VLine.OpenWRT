@@ -139,7 +139,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         for i, entry in ipairs(plan.servers) do
             local available = entry.available
             if entry.source == "reserve" then available = previous.reserve ~= nil and previous.reserve.id == entry.id end
-            servers[i] = json.object({ id = entry.id, name = entry.name, available = available })
+            local source = entry.source == "reserve" and available and previous.reserve or entry
+            servers[i] = json.object({ id = entry.id, name = entry.name, available = available,
+                details = subscription.details(source.link, source.format) })
         end
         return json.object({ revision = plan.revision, enabled = plan.enabled, autoReturn = plan.autoReturn,
             servers = servers, state = state, reason = reason })
@@ -172,7 +174,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         result.hasSubscription = result.hasSavedSubscription or catalog.has_cached()
         if reserve then
             result.reserve = json.object({ id = reserve.id, name = reserve.name, snapshot = reserve.id,
-                hasRouting = reserve.routing and true or nil })
+                details = subscription.details(reserve.link, reserve.format), hasRouting = reserve.routing and true or nil })
         end
         result.failover = public_failover(previous)
         return result
@@ -213,6 +215,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if selected and not operation then
             result.serverId, result.activeSource = selected.id, selected.source or "subscription"
             if result.state ~= "disconnected" then result.serverName = selected.name end
+        end
+        if selected and selected.id == result.serverId then
+            result.serverDetails = subscription.details(selected.link, selected.format)
         end
         if result.failover and result.failover.state == "unavailable" and result.state ~= "disconnected" then
             result.state = "degraded"
@@ -277,7 +282,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if previous and previous.url then
             if previous.reserve then
                 previous.url, previous.sourceHost, previous.link = nil, nil, nil
-                previous.serverId, previous.serverName, previous.primarySnapshot = nil, nil, nil
+                previous.serverId, previous.serverName, previous.primarySnapshot, previous.serverFormat = nil, nil, nil, nil
                 previous.failover, previous.metadata = nil, nil
                 if not store.settings.write(previous) then return nil, "storage_error" end
             elseif not store.settings.remove() then
@@ -363,7 +368,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                     return nil, "failover_invalid"
                 end
                 local member = { id = id, name = entry.name, available = true }
-                if entry == reserve then member.source = "reserve" else member.link = entry.link end
+                if entry == reserve then member.source = "reserve" else member.link, member.format = entry.link, entry.format end
                 members[#members + 1] = json.object(member)
                 used_ids[id], used_links[entry.link] = true, true
             end
@@ -448,6 +453,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                     new_settings.primarySnapshot = "saved-" .. snapshot
                 end
                 new_settings.url, new_settings.sourceHost = server.url, server.sourceHost
+                new_settings.serverFormat = server.format
                 new_settings.serverId, new_settings.serverName, new_settings.link = server.id, server.name, server.link
                 if server.metadata or not previous or previous.url ~= server.url then
                     new_settings.metadata = catalog.metadata(server.metadata)
@@ -487,6 +493,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if guard.inspect(operation.scope, dir) ~= "active" then return nil, "guard_failed" end
             local connected = connection_details({
                 state = "connected", serverId = server.id, serverName = server.name,
+                serverDetails = subscription.details(server.link, server.format),
                 activeSource = server.source or "subscription",
             }, new_settings or previous)
             local storage_error
@@ -612,7 +619,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 return catalog.reserve(reserve)
             end
         elseif entry.available and subscription.permitted(previous.url, config.hosts, previous.sourceHost) then
-            return { id = entry.id, name = entry.name, link = entry.link, url = previous.url,
+            return { id = entry.id, name = entry.name, link = entry.link, format = entry.format, url = previous.url,
                 sourceHost = previous.sourceHost }
         end
     end
@@ -817,7 +824,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local waiting_for_failover = not operation and previous.resume and previous.failover and previous.failover.enabled
             and failover_position(previous.failover, catalog.selected(previous))
         if selected and not previous.activeSource and not waiting_for_failover then
-            local server = { id = previous.serverId, name = selected.name, link = selected.link,
+            local server = { id = previous.serverId, name = selected.name, link = selected.link, format = selected.format,
                 url = previous.url, sourceHost = previous.sourceHost, routingOffers = refresh.offers }
             local next_config, routing_error = policy.for_server(dir, config, server)
             if not next_config then
@@ -846,8 +853,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if apply_error then return nil, apply_error end
             return { state = "reconnected" }
         end
-        if selected and selected.link == previous.link and selected.name ~= previous.serverName then
-            previous.serverName = selected.name
+        if selected and selected.link == previous.link
+            and (selected.name ~= previous.serverName or selected.format ~= previous.serverFormat) then
+            previous.serverName, previous.serverFormat = selected.name, selected.format
             if not store.settings.write(previous) then return nil, "storage_error" end
         end
         local synced, sync_error = catalog.sync(previous, value)

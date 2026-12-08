@@ -66,6 +66,16 @@ test('LuCI loads the menu view and its transitive classes using their declared r
     assert.deepEqual(routing.readStatus({}, { state: 'applied' }), { state: 'unverified' });
 });
 
+test('server labels keep public connection fields in order and support saved entries without metadata', () => {
+    const { serverDetails } = loadModules()(namespace + '.common');
+    assert.equal(serverDetails({ format: 'JSON', security: 'REALITY', protocol: 'VLESS', transport: 'TCP' }),
+        'VLESS · TCP · REALITY · JSON');
+    assert.equal(serverDetails({ protocol: 'HTTP', tcpOnly: true }), 'HTTP · только TCP');
+    assert.equal(serverDetails({ protocol: 'WireGuard', format: 'CONF' }), 'WireGuard · CONF');
+    assert.equal(serverDetails(undefined), '');
+    assert.equal(serverDetails({ protocol: '<img>', transport: 'tcp://example.invalid', format: 42, link: 'secret' }), '');
+});
+
 test('LuCI connection and settings share a same-origin POST with the current session token', async () => {
     const calls = [];
     const load = loadModules((url, options) => { calls.push([url, options]); });
