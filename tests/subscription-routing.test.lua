@@ -52,6 +52,7 @@ local function fixture()
         running = false, captured = false, guarded = false,
     }
     local platform = { runtime_dir = RUNTIME, config_dir = CONFIG }
+    e.platform = platform
     function platform.xray_check_allowed() return not e.memory_pressure end
     local function capture_cut(operation, path)
         local trigger = e.cut_trigger
@@ -102,6 +103,14 @@ local function fixture()
         e.locked = false
         return result, err
     end
+    function platform.with_provider_download(callback)
+        assert(not e.locked and not e.downloading)
+        e.downloading = true
+        local ok, result, err = pcall(callback)
+        e.downloading = false
+        if not ok then error(result, 0) end
+        return result, err
+    end
     function platform.with_workspace(callback)
         local dir = RUNTIME .. "/work-" .. platform.random_hex()
         local result, err = callback(dir)
@@ -113,8 +122,9 @@ local function fixture()
         assert(option(argv, "--max-redirs") == "0" and option(argv, "--proxy") == "")
         local config = assert(e.files[option(argv, "--config")])
         local url = assert(config:match('^url = "([^"]+)"\n'))
+        if e.on_fetch then e.on_fetch(url) end
         local response = assert(e.responses[url], "unexpected synthetic URL")
-        if url == SUB or url == OTHER then
+        if url == SUB or url == OTHER or (e.extra_subscription_urls and e.extra_subscription_urls[url]) then
             e.subscription_fetches = e.subscription_fetches + 1
             e.user_agent = option(argv, "--user-agent")
             assert(config:find("x-hwid: ", 1, true))
@@ -131,7 +141,7 @@ local function fixture()
         return response.exit or 0
     end
     local subscription = dofile("luci/runtime/subscription.lua")(json, platform, core, {
-        get = function() assert(e.locked); return string.rep("ab", 16) end,
+        get = function() assert(e.locked or e.downloading); return string.rep("ab", 16) end,
     })
     local capture_real = dofile("luci/runtime/capture.lua")(json, {
         runtime_dir = RUNTIME, dependency = function(name) return "/usr/bin/" .. name end,
@@ -200,6 +210,8 @@ local function fixture()
             return json.object({ managed = true, geoip = string.rep("a", 64), geosite = string.rep("b", 64) })
         end,
         store = function() return true end,
+        stage = function() return true end,
+        collect = function() return true end,
         verify = function() if not e.missing_assets then return "/synthetic-assets" end end,
         asset_path = function() return "/synthetic-assets" end,
     }
@@ -286,6 +298,11 @@ do
     assert(e.handle("restore", {}).state == "connected")
     assert(e.handle("subscription", { saved = "1" }) and e.user_agent == agent)
     assert(e.handle("refresh_subscription", {}) and e.user_agent == agent)
+end
+
+if ... == "provider_fixture" then
+    return { new = fixture, json = json, profile = profile, base64 = base64, direct_name = direct_name,
+        first = SUB, second = OTHER, link = LINK, policy = POLICY, settings = SETTINGS, journal = TRANSACTION }
 end
 
 -- Single-format import obtains rules without pasting a profile or a vendor-specific URL.

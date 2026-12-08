@@ -132,15 +132,17 @@ local probe = {
         return json.object({ tag = "proxy", link = link, flow = flow }), nil, adjustable
     end,
     head = function(_, _, _, url)
-        if captured and active_response then
-            assert(guarded and running)
-            return { result = "response", httpCode = active_response(url) }
-        end
-        assert(running and not captured, "health check must precede capture")
-        step("head")
+        assert(running)
         local unavailable = staged_link == reject_staged_link or (rejected_links and rejected_links[staged_link])
             or (rejected_flow and staged_flow == rejected_flow)
-        return { result = "response", httpCode = unavailable and 503 or probe_code, elapsedMs = 27 }
+        local code = unavailable and 503 or probe_code
+        if captured then
+            assert(guarded, "an in-service health check requires the LAN guard")
+            if active_response then code = active_response(url) end
+        else
+            step("head")
+        end
+        return { result = "response", httpCode = code, elapsedMs = 27 }
     end,
     check = function()
         if reserve_probes then reserve_probes = reserve_probes + 1 end

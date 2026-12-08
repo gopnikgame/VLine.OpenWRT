@@ -2,6 +2,7 @@
 'require baseclass';
 'require vpn-routing.common as common';
 'require vpn-routing.subscription as subscriptionView';
+'require vpn-routing.provider-rules as providerRules';
 'require vpn-routing.reserve as reserveView';
 'require vpn-routing.failover as failoverView';
 
@@ -37,6 +38,7 @@ const failures = new Map(Object.entries({
 	memory_pressure: 'Операция отложена. На роутере мало свободной памяти для проверки.',
 	rollback_failed: 'Подключение не удалось. Отключите VPN Routing для завершения отката.',
 	disconnect_failed: 'Отключение не подтверждено. Обновите статус и повторите.',
+	storage_full: 'Во флеше роутера недостаточно места для баз маршрутизации.',
 	storage_error: 'Не удалось надёжно сохранить состояние VPN Routing на роутере.',
 	routing_choice_required: 'Подписка содержит несколько форматов правил. Выберите Happ или INCY.',
 	routing_missing: 'Выбранные правила отсутствуют в подписке. Получите серверы заново и проверьте источник.',
@@ -52,8 +54,6 @@ const failures = new Map(Object.entries({
 
 const actions = {
 	status: ['Уточняем состояние…', 'Не удалось получить статус подключения.', 8000],
-	subscription: ['Получаем список серверов…', 'Не удалось получить серверы. Проверьте ссылку и повторите запрос.', 15000],
-	remove_subscription: ['Удаляем подписку…', 'Не удалось подтвердить удаление подписки.', 10000],
 	save_reserve: ['Сохраняем сервер…', 'Не удалось подтвердить сохранение сервера.', 10000],
 	remove_reserve: ['Удаляем сервер…', 'Не удалось подтвердить удаление сервера.', 10000],
 	save_reserve_routing: ['Проверяем и сохраняем правила Happ…', 'Не удалось подтвердить изменение правил Happ.', 45000],
@@ -64,9 +64,19 @@ const actions = {
 };
 
 function connectionPanel() {
-	const subscription = subscriptionView.create(requestConnection, updateActions);
+	const rules = providerRules.create(updateActions, (id, values) => subscription.saveRules(id, values));
+	const subscription = subscriptionView.create((data, force) => {
+		const same = data && data.providerId === subscriptionServers?.providerId;
+		if (scan && !same) scan.cancelled = true;
+		setServers(data, same ? selected : data?.preferredServerId, data?.providerId === connection?.activeProviderId ? connection?.serverId : '', force);
+	}, () => {
+		rules.setCatalog(subscriptionServers, subscription.providers, subscriptionServers?.hasManualRouting ?? connection?.hasManualRouting);
+		if (connection) updateConnection();
+		updateActions();
+	});
 	const reserveEditor = reserveView.create(requestConnection, failures);
-	const failover = failoverView.create(values => requestConnection('save_failover', values));
+	const failover = failoverView.create(values => requestConnection('save_failover', { ...values, providerId: subscriptionServers.providerId }));
+	const planSlot = E('div', { hidden: '' }, [failover.node]);
 	const checkAll = text('button', 'vpn-routing-button', 'Проверить все', {
 		id: PREFIX + 'check-all', type: 'button', title: 'Проверить каждый сервер через HTTP HEAD',
 	});
@@ -81,24 +91,18 @@ function connectionPanel() {
 		'aria-labelledby': PREFIX + 'server-title',
 	});
 	const probeProgress = text('p', 'vpn-routing-hint vpn-routing-probe-progress', '', { role: 'status', hidden: '' });
-	const routeHint = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'subscription-rules-help' });
-	const routeSource = E('select', {
-		id: PREFIX + 'subscription-rules', class: 'vpn-routing-field vpn-routing-server-select',
-		'aria-describedby': routeHint.id,
-	});
-	const routeChoice = E('div', { class: 'vpn-routing-form-field', hidden: '' }, [
-		text('label', 'vpn-routing-label', 'Правила маршрутизации', { for: routeSource.id }), routeSource, routeHint,
+	const serverHeading = E('div', { class: 'vpn-routing-section-heading' }, [
+		text('h3', '', 'Серверы', { id: PREFIX + 'server-title' }), checkAll,
 	]);
 	const controls = E('div', { class: 'vpn-routing-server-controls', hidden: '' }, [
-		E('div', { class: 'vpn-routing-section-heading' }, [
-			text('h3', '', 'Серверы', { id: PREFIX + 'server-title' }), checkAll,
-		]),
-		serverList, probeProgress, routeChoice,
+		serverHeading, serverList, probeProgress, rules.node,
 	]);
 	const connectHelp = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'connect-help' });
 	const status = text('p', 'vpn-routing-status', 'Уточняем состояние…', {
 		id: PREFIX + 'connection-status', role: 'status', 'aria-atomic': 'true', 'data-state': 'busy',
 	});
+	const disconnect = text('button', 'vpn-routing-button', 'Отключить', { id: PREFIX + 'disconnect', type: 'button', hidden: '' });
+	const activeRules = text('p', 'vpn-routing-hint', '', { id: PREFIX + 'active-rules', hidden: '' });
 	const serverName = text('p', 'vpn-routing-connection-name', '', { hidden: '' });
 	const activeDetails = text('p', 'vpn-routing-server-details', '', { hidden: '' });
 	const activeServer = E('div', { class: 'vpn-routing-server-identity', hidden: '' }, [serverName, activeDetails]);
@@ -107,15 +111,15 @@ function connectionPanel() {
 	const refresh = text('button', 'vpn-routing-button', 'Обновить', { type: 'button', 'aria-label': 'Обновить статус подключения' });
 	const sources = E('section', { class: 'vpn-routing-pane', 'aria-label': 'Источники подключения' }, [
 		subscription.node, reserveEditor.node, controls,
-		E('div', { class: 'vpn-routing-actions' }, [connect, check]), connectHelp, failover.node, notice,
+		E('div', { class: 'vpn-routing-actions' }, [connect, check]), connectHelp, planSlot,
 	]);
 	const result = E('section', { class: 'vpn-routing-pane vpn-routing-result', 'aria-labelledby': PREFIX + 'connection-title' }, [
 		E('div', { class: 'vpn-routing-section-heading' }, [
 			text('h2', '', 'Статус подключения', { id: PREFIX + 'connection-title' }), refresh,
 		]),
-		status, activeServer, failoverStatus,
+		status, activeServer, activeRules, failoverStatus, disconnect, notice,
 	]);
-	const node = E('div', { class: 'vpn-routing-workbench' }, [sources, result]);
+	const node = E('div', { class: 'vpn-routing-workbench vpn-routing-multi-workbench' }, [result, sources]);
 
 	let connection = null;
 	let confirmed = false;
@@ -123,56 +127,56 @@ function connectionPanel() {
 	let refreshPending = false;
 	let refreshTimer;
 	let failoverTimer;
-	let hasSubscription = false;
-	let loadedSubscription = false;
 	let subscriptionServers = null;
-	let routeHelp = '';
 	let reserve = null;
 	let selected = '';
 	let rows = new Map();
 	let scan = null;
 
-	function switching() {
-		return connection?.state === 'connected' && rows.has(selected) && selected !== connection.serverId;
+	function activeRow(id, row) {
+		if (!row || !connection || id !== connection.serverId) return false;
+		return row.providerId ? connection.activeSource !== 'reserve' && row.providerId === connection.activeProviderId
+			: connection.activeSource === 'reserve' || (!connection.activeProviderId && id === reserve?.id);
 	}
 
 	function updateActions() {
-		const running = connection && connection.state !== 'disconnected';
-		const change = switching();
+		const running = Boolean(connection && connection.state !== 'disconnected');
+		const row = rows.get(selected);
+		const same = running && activeRow(selected, row);
+		const owned = Boolean(row?.providerId);
 		const busy = active !== '' || scan !== null;
-		const subscriptionSelected = rows.has(selected) && selected !== reserve?.id;
-		const savedRules = subscriptionServers?.routingSource;
-		routeChoice.hidden = !subscriptionSelected || (!subscriptionServers?.routingSources?.length && (!savedRules || savedRules === 'none'));
-		routeSource.disabled = busy || Boolean(running && !change);
-		routeHint.textContent = running && !change
-			? subscriptionServers?.hasManualRouting ? 'Используется ручной профиль. Для изменения правил отключите VPN.'
-				: routeSource.value === 'none' ? 'Правила подписки отключены. Для изменения отключите VPN.'
-				: 'Для изменения правил отключите VPN. Выбранный профиль обновляется вместе с подпиской.' : routeHelp;
-		const chooseRules = !routeChoice.hidden && !routeSource.value && !subscriptionServers.hasManualRouting;
-		subscription.updateControls(connection, confirmed, hasSubscription, busy);
-		reserveEditor.update(reserve, confirmed, busy, connection?.activeSource === 'reserve' && connection.state !== 'disconnected');
+		const sameProvider = Boolean(subscriptionServers && connection?.activeProviderId === subscriptionServers.providerId && running);
+		const catalogBusy = subscription.isPending(subscription.viewed);
+		rules.controls(owned || (subscriptionServers && !subscriptionServers.servers.length), busy || catalogBusy || !confirmed, sameProvider);
+		subscription.controls(confirmed ? connection : null, busy);
+		reserveEditor.update(reserve, confirmed, busy, connection?.activeSource === 'reserve' && running);
 		check.hidden = !rows.size;
-		check.disabled = busy || !rows.has(selected);
-		checkAll.disabled = scan ? scan.cancelled : busy || !rows.size;
+		check.disabled = busy || !row || (owned && catalogBusy);
+		checkAll.disabled = scan ? scan.cancelled : busy || !rows.size || catalogBusy;
 		checkAll.textContent = scan ? 'Остановить проверку' : 'Проверить все';
-		connect.disabled = busy || !confirmed || ((!running || change) && (chooseRules || subscription.editing))
-			|| (!running && (!rows.has(selected) || connection.canConnect === false));
-		connect.textContent = running && !change ? 'Отключить' : 'Подключить';
-		connect.classList.toggle('vpn-routing-primary', !running || change);
+		connect.hidden = !row;
+		connect.disabled = busy || !confirmed || !row || (owned && (catalogBusy || !rules.values())) || (same && (!owned || !rules.dirty)) ||
+			(running && connection.state !== 'connected') || (!running && connection?.canConnect === false);
+		connect.textContent = same ? (owned && rules.dirty ? 'Применить правила' : 'Подключено')
+			: running && row ? 'Переключить на «' + row.name + '»' : 'Подключить';
+		disconnect.hidden = !running;
+		disconnect.disabled = busy || !confirmed;
 		refresh.disabled = busy;
-		failover.setAvailability(confirmed, busy, connection?.hasSavedSubscription === true);
-		connectHelp.textContent = change ? 'Выбранный сервер заменит текущий после проверки.'
-			: connection?.state === 'connected' ? 'Для смены сервера выберите другую строку.'
-			: running ? 'Кнопка «Отключить» отменит восстановление подключения.'
-			: failures.get(connection?.runtimeReason) || 'Кнопка «Подключить» сохраняет и применяет параметры VPN Routing.';
-		for (const [id, row] of rows) {
-			const isActive = confirmed && connection.state === 'connected' && connection.serverId === id;
-			row.input.checked = id === selected;
-			row.input.disabled = active !== '' && active !== 'probe';
-			row.node.dataset.selected = String(row.input.checked);
-			row.badge.hidden = !isActive;
-			row.input.setAttribute('aria-describedby', [row.details && row.info.id, row.source?.id, row.result.id,
-				isActive && row.badge.id].filter(Boolean).join(' '));
+		const planProvider = connection?.activeProviderId || connection?.savedProviderId || connection?.failover?.providerId;
+		planSlot.hidden = !subscriptionServers || !planProvider || subscriptionServers.providerId !== planProvider;
+		failover.setAvailability(confirmed, busy || planSlot.hidden, !planSlot.hidden);
+		connectHelp.textContent = !row ? '' : running && !same ? 'Сервер и выбранные правила переключатся после проверки.'
+			: !running && connection?.runtimeReason ? failures.get(connection.runtimeReason) || ''
+			: '';
+		connectHelp.hidden = !connectHelp.textContent;
+		for (const [id, item] of rows) {
+			const isActive = confirmed && connection.state === 'connected' && activeRow(id, item);
+			item.input.checked = id === selected;
+			item.input.disabled = active !== '' && active !== 'probe';
+			item.node.dataset.selected = String(item.input.checked);
+			item.badge.hidden = !isActive;
+			item.input.setAttribute('aria-describedby', [item.details && item.info.id, item.source?.id, item.result.id,
+				isActive && item.badge.id].filter(Boolean).join(' '));
 		}
 	}
 
@@ -184,13 +188,25 @@ function connectionPanel() {
 			: restoring ? 'Восстановление подключения' : 'Отключено';
 		setStatus(status, connected ? 'ready' : restoring ? 'busy' : confirmed && !degraded ? 'idle' : 'error',
 			confirmed ? label : 'Статус не подтверждён');
-		serverName.textContent = connected ? 'Активный сервер — ' + connection.serverName
-			: degraded || restoring ? 'Последний сервер — ' + connection.serverName : '';
+		const providerName = (id, fallback) => subscription.providers.find(item => item.id === id)?.name ||
+			(validServerName(fallback) ? fallback : '');
+		const serviceName = connection?.activeSource === 'reserve' ? 'Отдельный сервер'
+			: providerName(connection?.activeProviderId, connection?.providerName);
+		serverName.textContent = connected || degraded || restoring ? [serviceName, connection.serverName].filter(Boolean).join(' · ') : '';
 		serverName.hidden = !serverName.textContent;
-		activeDetails.textContent = serverName.hidden ? ''
-			: serverDetails(connection.serverDetails) || rows.get(connection.serverId)?.details || '';
+		const item = rows.get(connection?.serverId);
+		activeDetails.textContent = serverName.hidden ? '' : serverDetails(connection.serverDetails) ||
+			(activeRow(connection.serverId, item) ? item.details : '');
 		activeDetails.hidden = !activeDetails.textContent;
 		activeServer.hidden = serverName.hidden;
+		const owner = providerName(connection?.routingProviderId || connection?.activeProviderId,
+			connection?.routingProviderName || connection?.providerName);
+		const format = { happ: 'Happ', incy: 'INCY' }[connection?.routingSource];
+		activeRules.textContent = serverName.hidden ? '' : connection.routingMode === 'none' ? 'Весь трафик через VPN'
+			: connection.routingMode === 'manual' ? 'Мой профиль' : connection.routingMode === 'reserve' ? 'Личные правила отдельного сервера'
+			: owner && ['own', 'provider'].includes(connection.routingMode)
+				? 'Правила подписки «' + owner + '»' + (format ? ' · ' + format : '') : '';
+		activeRules.hidden = !activeRules.textContent;
 		const plan = confirmed && connection.failover;
 		failoverStatus.hidden = !plan?.enabled;
 		if (plan?.enabled) {
@@ -207,19 +223,20 @@ function connectionPanel() {
 
 	function updateProbe(id, state, label, detail) {
 		const row = rows.get(id);
+		if (!row) return;
 		setStatus(row.result, state, label);
 		row.result.title = detail || '';
 	}
 
 	function renderServers(preferred, fallback) {
-		const entries = subscriptionServers?.servers.map(server => ({ ...server, snapshot: subscriptionServers.snapshot })) || [];
+		const entries = subscriptionServers?.servers.map(server => ({ ...server, snapshot: subscriptionServers.snapshot, providerId: subscriptionServers.providerId })) || [];
 		if (reserve)
 			entries.push(reserve);
 		const next = new Map();
 		for (const server of entries) {
 			const details = serverDetails(server.details);
 			const existing = rows.get(server.id);
-			if (existing?.snapshot === server.snapshot && existing.name === server.name) {
+			if (existing?.snapshot === server.snapshot && existing.providerId === server.providerId && existing.name === server.name) {
 				existing.details = existing.info.textContent = details;
 				existing.info.hidden = !details;
 				next.set(server.id, existing);
@@ -243,23 +260,25 @@ function connectionPanel() {
 					updateActions();
 				}
 			});
-			next.set(server.id, { input, node: row, result, badge, source, info, details, name: server.name, snapshot: server.snapshot });
+			next.set(server.id, { input, node: row, result, badge, source, info, details, name: server.name, snapshot: server.snapshot, providerId: server.providerId });
 		}
 		rows = next;
 		failover.setCatalog(rows, subscriptionServers?.snapshot);
-		selected = rows.has(preferred) ? preferred : rows.has(fallback) ? fallback
-			: connection && connection.state !== 'disconnected' ? '' : rows.keys().next().value || '';
+		const missingPreferred = subscriptionServers?.preferredServerId && !rows.has(subscriptionServers.preferredServerId);
+		selected = rows.has(preferred) ? preferred : rows.has(fallback) ? fallback : missingPreferred ? '' : rows.keys().next().value || '';
 		const nodes = Array.from(rows.values(), row => row.node);
 		if (serverList.children.length !== nodes.length || nodes.some((row, i) => row !== serverList.children[i]))
 			serverList.replaceChildren(...nodes);
 		probeProgress.hidden = true;
-		controls.hidden = !rows.size;
+		serverHeading.hidden = serverList.hidden = !rows.size;
+		controls.hidden = !rows.size && !subscriptionServers;
 		updateActions();
 	}
 
-	function setServers(data, preferred, fallback) {
+	function setServers(data, preferred, fallback, force) {
 		if (data) {
-			if (!validServerId(data.snapshot) || !Array.isArray(data.servers) || data.servers.length > 256)
+			if (!validServerId(data.providerId) || !Array.isArray(data.servers) || data.servers.length > 256 ||
+			    (data.servers.length && !validServerId(data.snapshot)))
 				throw new Error('invalid subscription');
 			const ids = new Set();
 			for (const server of data.servers) {
@@ -275,30 +294,14 @@ function connectionPanel() {
 				throw new Error('invalid subscription routing');
 			data.routingSources = formats;
 		}
-		const previousChoice = data?.snapshot === subscriptionServers?.snapshot &&
-			data?.hasManualRouting === subscriptionServers?.hasManualRouting && data?.routingSource === subscriptionServers?.routingSource
-			? routeSource.value : null;
-		const formats = data?.routingSources || [];
-		const missing = data?.routingSource && data.routingSource !== 'none' && !formats.includes(data.routingSource);
-		routeSource.replaceChildren(
-			...(data?.hasManualRouting || missing || formats.length > 1 ? [E('option', { value: '' },
-				data?.hasManualRouting ? 'Сохранённые вручную правила' : 'Выберите формат правил')] : []),
-			...formats.map(source => E('option', { value: source }, source === 'happ' ? 'Из подписки · Happ' : 'Из подписки · INCY')),
-			E('option', { value: 'none' }, 'Весь трафик через VPN'),
-		);
-		routeSource.value = previousChoice ?? (data?.hasManualRouting ? '' : data?.routingSource ?? (formats.length === 1 ? formats[0] : ''));
-		routeHelp = missing ? 'Сохранённый формат больше не передаётся. Выберите другой формат или весь трафик через VPN.'
-			: data?.hasManualRouting ? 'Используется сохранённый вручную профиль. Для замены выберите правила подписки.'
-			: formats.length > 1 ? 'Выберите один формат. Его правила загрузятся и сохранятся при подключении.'
-			: 'Правила из подписки загрузятся при подключении и будут обновляться вместе с ней.';
 		subscriptionServers = data;
-		subscription.setCatalog(data);
+		rules.setCatalog(data, subscription.providers, data?.hasManualRouting ?? connection?.hasManualRouting, force);
 		renderServers(preferred, fallback);
 		if (connection)
 			updateConnection();
 	}
 
-	function setConnection(data, preferReserve, committedFailover) {
+	function setConnection(data, preferReserve, committedFailover, appliedRules) {
 		if (data.state !== 'disconnected' &&
 		    (!['connected', 'degraded', 'restoring'].includes(data.state) ||
 		     !validServerId(data.serverId) || !validServerName(data.serverName)))
@@ -309,14 +312,8 @@ function connectionPanel() {
 		    || subscriptionServers?.servers.some(server => server.id === saved.id)))
 			throw new Error('invalid reserve');
 		data.failover = failoverView.read(data.failover);
-		if ((!selected || selected === connection?.serverId) && rows.has(data.serverId))
-			selected = data.serverId;
 		connection = data;
 		confirmed = true;
-		if (typeof data.hasSubscription === 'boolean')
-			hasSubscription = data.hasSubscription;
-		else if (data.subscription)
-			hasSubscription = true;
 		if (reserve?.snapshot !== saved?.snapshot || reserve?.name !== saved?.name ||
 		    serverDetails(reserve?.details) !== serverDetails(saved?.details)) {
 			reserve = saved ? { id: saved.id, snapshot: saved.snapshot, name: saved.name, details: saved.details } : null;
@@ -325,6 +322,7 @@ function connectionPanel() {
 		if (reserve)
 			reserve.hasRouting = saved.hasRouting === true;
 		failover.setSettings(data.failover, committedFailover);
+		rules.setCatalog(subscriptionServers, subscription.providers, subscriptionServers?.hasManualRouting ?? data.hasManualRouting, appliedRules && data.activeProviderId === subscription.viewed);
 		updateConnection();
 	}
 
@@ -369,20 +367,9 @@ function connectionPanel() {
 		}
 	}
 
-	function clearSubscription() {
-		subscription.reset();
-		loadedSubscription = false;
-		setServers(null, selected, connection?.serverId);
-	}
-
-	function finishRemoval() {
-		clearSubscription();
-		setStatus(subscription.status, 'idle', 'Подписка удалена. Вставьте новую ссылку HTTPS.');
-		subscription.focus();
-	}
-
 	async function requestConnection(action, values = {}, quiet = false) {
 		const probing = action === 'probe';
+		const targetRow = rows.get(values.server);
 		const reserveRoutingMutation = action === 'save_reserve_routing';
 		const reserveMutation = action === 'save_reserve' || action === 'remove_reserve' || reserveRoutingMutation;
 		const failoverMutation = action === 'save_failover';
@@ -390,8 +377,8 @@ function connectionPanel() {
 			return false;
 		const [busy, failed, deadline] = actions[action];
 		const target = reserveRoutingMutation ? reserveEditor.routingStatus : reserveMutation ? reserveEditor.status : failoverMutation ? failover.status
-			: action === 'subscription' ? subscription.status : status;
-		const mutation = reserveMutation || failoverMutation || action === 'connect' || action === 'disconnect' || action === 'remove_subscription';
+			: status;
+		const mutation = reserveMutation || failoverMutation || action === 'connect' || action === 'disconnect';
 		window.clearTimeout(failoverTimer);
 		if (action === 'status' || mutation)
 			window.clearTimeout(refreshTimer);
@@ -401,7 +388,6 @@ function connectionPanel() {
 		let reportedFailure = false;
 		let checked = false;
 		let skipped = false;
-		let retryHost;
 		let failure = failed;
 		active = action;
 		if (!quiet && (action === 'status' || mutation)) {
@@ -431,11 +417,10 @@ function connectionPanel() {
 				reply = await post(action, values, controller.signal);
 				data = await reply.json().catch(() => null);
 			}
+			if (probing && rows.get(values.server) !== targetRow) return false;
 			if (reply.status === 401 || reply.status === 403) {
 				reportedFailure = true;
 				failure = 'Перезайдите в LuCI и проверьте права доступа.';
-				if (reply.status === 403 && action === 'subscription' && data?.ok === false && data.error === 'hwid_limit_reached')
-					failure = failures.get(data.error);
 				throw new Error('denied');
 			}
 			if (!reply.ok || data?.ok !== true) {
@@ -450,37 +435,25 @@ function connectionPanel() {
 				} else if (probing && data?.error === 'probe_failed' && scan) {
 					updateProbe(values.server, 'idle', 'Не проверен', failed);
 					skipped = true;
-				} else if (action === 'subscription' && data?.error === 'source_not_allowed' && values.url && !values.confirmHost) {
-					const host = new URL(values.url).hostname;
-					if (window.confirm('Разрешить загрузку подписки с домена «' + host + '»?'))
-						retryHost = host;
-					else
-						setStatus(subscription.status, 'idle', 'Загрузка подписки отменена.');
 				} else {
 					failure = failures.get(data?.error) || failure;
-					if (action === 'connect' && data?.error === 'check_failed' && rows.has(values.server))
+					if (action === 'connect' && data?.error === 'check_failed' && targetRow && rows.get(values.server) === targetRow)
 						updateProbe(values.server, 'error', 'Недоступен', failure);
 					throw new Error('request failed');
 				}
-			} else if (action === 'subscription') {
-				setServers(data, selected, data.preferredServerId);
-				hasSubscription = true;
-				loadedSubscription = true;
-				subscription.setDraft(values.url || '');
 			} else if (probing) {
 				setProbe(values.server, data);
 				checked = true;
 			} else {
-				if ((action === 'connect' && (data.state !== 'connected' || data.serverId !== values.server)) ||
+				if ((action === 'connect' && (data.state !== 'connected' || data.serverId !== values.server || (values.providerId && data.activeProviderId !== values.providerId))) ||
 				    (action === 'disconnect' && data.state !== 'disconnected') ||
-				    (action === 'remove_subscription' && (data.hasSubscription !== false || data.subscription)) ||
 				    (action === 'save_reserve' && !data.reserve) ||
 				    (action === 'remove_reserve' && data.reserve) ||
 				    (reserveRoutingMutation && (data.reserve?.snapshot !== values.snapshot ||
 				     (data.reserve?.hasRouting === true) !== Boolean(values.routingLink))) ||
 				    (failoverMutation && data.failover?.enabled !== (values.enabled === '1')))
 					throw new Error(failed);
-				setConnection(data, action === 'save_reserve', failoverMutation);
+				setConnection(data, action === 'save_reserve', failoverMutation, action === 'connect');
 				if (reserveRoutingMutation) {
 					reserveEditor.finishRouting(Boolean(values.routingLink));
 				} else if (reserveMutation) {
@@ -490,41 +463,20 @@ function connectionPanel() {
 				}
 				if (failoverMutation)
 					setStatus(failover.status, 'ready', data.failover.enabled ? 'Авторезерв сохранён.' : 'Авторезерв выключен.');
-				if (action === 'connect' && rows.has(values.server)) {
-					updateProbe(values.server, 'ready', 'Доступен', 'Контрольный HTTP HEAD при подключении');
-					if (data.activeSource !== 'reserve')
-						subscription.discardDraft();
+				if (action === 'connect') {
+					if (activeRow(values.server, rows.get(values.server)))
+						updateProbe(values.server, 'ready', 'Доступен', 'Контрольный HTTP HEAD при подключении');
+					if (values.providerId && values.providerId === subscription.viewed)
+						await subscription.open(values.providerId, true);
 				}
-				if (action === 'remove_subscription') {
-					finishRemoval();
-				} else if (action === 'status' && data.hasSubscription === false && loadedSubscription) {
-					clearSubscription();
-				}
-				if (!quiet && data.state === 'restoring')
-					refreshWhileRestoring();
-				if (action === 'status' && data.state !== 'disconnected' && data.hasSavedSubscription && (subscription.hasDraft || subscription.editing)) {
-					subscription.setDraft('');
-					subscription.hideLink();
-				}
-				if (action === 'status' && data.subscription && !subscription.hasDraft) {
-					const info = data.subscription;
-					subscription.updateMetadata(info);
-					if (info.snapshot && (info.snapshot !== subscriptionServers?.snapshot ||
-					    info.routingSource !== subscriptionServers?.routingSource ||
-					    info.hasManualRouting !== subscriptionServers?.hasManualRouting)) {
-						try {
-							subscription.hideLink();
-							setServers(info, selected, data.serverId);
-							loadedSubscription = true;
-						} catch {
-							setStatus(subscription.status, 'error', 'Получите список серверов заново.');
-						}
-					}
-				}
+				if (!quiet && data.state === 'restoring') refreshWhileRestoring();
+				if (!quiet && (action === 'status' || action === 'connect' || action === 'disconnect'))
+					void subscription.loadList();
 			}
 		} catch (error) {
 			const message = error.name === 'AbortError' ? 'LuCI не ответил вовремя.' : failure;
 			if (probing) {
+				if (rows.get(values.server) !== targetRow) return false;
 				updateProbe(values.server, 'idle', 'Не проверен', message);
 				setStatus(probeProgress, 'error', scan ? scan.progress + ' ' + message : message);
 			} else if (target === status && !quiet) {
@@ -543,22 +495,20 @@ function connectionPanel() {
 			updateActions();
 			scheduleFailoverStatus();
 		}
-		if (retryHost)
-			return requestConnection('subscription', { url: values.url, confirmHost: retryHost });
 		if (!scan && (reconcile || refreshPending)) {
 			refreshPending = false;
 			const message = notice.textContent;
 			await requestConnection('status');
 			if (reconcile && confirmed && !reserveMutation && !failoverMutation) {
-				if (action === 'remove_subscription' && connection.hasSubscription === false && !connection.subscription) {
-					finishRemoval();
-				} else if (action === 'connect' && !reportedFailure &&
-				           connection.state === 'connected' && connection.serverId === values.server) {
-					if (rows.has(values.server))
+				if (action === 'connect' && !reportedFailure && connection.state === 'connected' &&
+				    connection.serverId === values.server && (!values.providerId || values.providerId === connection.activeProviderId)) {
+					if (activeRow(values.server, rows.get(values.server)))
 						updateProbe(values.server, 'ready', 'Доступен', 'Контрольный HTTP HEAD при подключении');
 				} else {
 					notice.hidden = false;
-					notice.textContent = message;
+					const prior = action === 'connect' && connection.state === 'connected' && values.activeServer === connection.serverId &&
+						(values.activeProviderId || '') === (connection.activeProviderId || '');
+					notice.textContent = message + (prior ? ' Продолжает работать «' + serverName.textContent + '».' : '');
 				}
 			}
 		}
@@ -577,6 +527,7 @@ function connectionPanel() {
 		if (active || !rows.size)
 			return;
 		const ids = [...rows.keys()];
+		const provider = subscription.viewed;
 		scan = { cancelled: false, progress: '' };
 		let count = 0;
 		let skipped = 0;
@@ -591,7 +542,9 @@ function connectionPanel() {
 					break;
 				scan.progress = progress();
 				setStatus(probeProgress, 'busy', scan.progress);
-				const result = await requestConnection('probe', { snapshot: rows.get(id).snapshot, server: id });
+				const row = rows.get(id);
+				if (!row) break;
+				const result = await requestConnection('probe', { snapshot: row.snapshot, server: id, ...(row.providerId ? { providerId: row.providerId } : {}) });
 				if (!result)
 					break;
 				if (result === 'checked')
@@ -599,8 +552,8 @@ function connectionPanel() {
 				else
 					skipped++;
 			}
-			if (scan.cancelled)
-				setStatus(probeProgress, 'idle', 'Проверка остановлена. ' + progress());
+			if (provider !== subscription.viewed) probeProgress.hidden = true;
+			else if (scan.cancelled) setStatus(probeProgress, 'idle', 'Проверка остановлена. ' + progress());
 			else if (count + skipped === ids.length)
 				setStatus(probeProgress, 'idle', progress());
 		} finally {
@@ -614,21 +567,24 @@ function connectionPanel() {
 	}
 
 	connect.addEventListener('click', () => {
-		if (!confirmed)
-			return;
-		const snapshot = rows.get(selected)?.snapshot;
-		const routing = !routeChoice.hidden && !routeSource.disabled && routeSource.value ? { routingSource: routeSource.value } : {};
-		if (switching())
-			requestConnection('connect', { snapshot, server: selected, activeServer: connection.serverId, ...routing });
-		else if (connection.state !== 'disconnected')
-			requestConnection('disconnect');
-		else if (rows.has(selected))
-			requestConnection('connect', { snapshot, server: selected, ...routing });
+		const row = rows.get(selected);
+		if (!confirmed || !row || connect.disabled) return;
+		const values = { snapshot: row.snapshot, server: selected };
+		if (row.providerId) {
+			const choice = rules.values();
+			if (!choice) return;
+			Object.assign(values, choice, { providerId: row.providerId });
+		}
+		if (connection.state === 'connected') {
+			values.activeServer = connection.serverId;
+			if (connection.activeProviderId) values.activeProviderId = connection.activeProviderId;
+		}
+		requestConnection('connect', values);
 	});
-	routeSource.addEventListener('change', updateActions);
+	disconnect.addEventListener('click', () => { if (confirmed && !disconnect.disabled) requestConnection('disconnect'); });
 	check.addEventListener('click', () => {
-		if (rows.has(selected))
-			requestConnection('probe', { snapshot: rows.get(selected).snapshot, server: selected });
+		const row = rows.get(selected);
+		if (row) requestConnection('probe', { snapshot: row.snapshot, server: selected, ...(row.providerId ? { providerId: row.providerId } : {}) });
 	});
 	checkAll.addEventListener('click', checkServers);
 	refresh.addEventListener('click', () => requestConnection('status'));

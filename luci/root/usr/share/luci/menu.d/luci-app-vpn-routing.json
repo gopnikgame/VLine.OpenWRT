@@ -15,6 +15,78 @@
       "post": true
     }
   },
+  "admin/network/vpn-routing/providers": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "providers",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_view": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_view",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_add": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_add",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_link": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_link",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_rename": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_rename",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_remove": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_remove",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_refresh": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_refresh",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_replace": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_replace",
+      "post": true
+    }
+  },
+  "admin/network/vpn-routing/provider_routing": {
+    "action": {
+      "type": "call",
+      "module": "luci.vpn_routing",
+      "function": "provider_routing",
+      "post": true
+    }
+  },
   "admin/network/vpn-routing/subscription": {
     "action": {
       "type": "call",

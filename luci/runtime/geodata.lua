@@ -102,25 +102,90 @@ return function(json, platform, core)
             and check_pair(dir, assets, geo) then return assets end
     end
 
-    local function store(dir, geo)
+    local function staged_path(dir, geo, kind)
+        return dir .. "/" .. kind .. "-" .. geo[kind] .. ".dat"
+    end
+
+    local function stage(dir, geo)
+        if not asset_path(geo) then return nil end
+        for _, kind in ipairs(KINDS) do
+            if not platform.rename(dir .. "/" .. kind .. ".dat", staged_path(dir, geo, kind)) then return nil end
+        end
+        return true
+    end
+
+    local function store(dir, geo, staged)
         local assets = asset_path(geo)
         if not assets then return nil end
         if not verify(dir, geo) then
-            if not platform.private_dir(platform.config_dir) or not platform.private_dir(root)
-                or not platform.private_dir(assets) then return nil end
+            if not platform.private_dir(platform.config_dir) or not platform.private_dir(root) then return nil end
+            local files, total = {}, 0
+            for _, kind in ipairs(KINDS) do
+                local path = staged and staged_path(dir, geo, kind) or dir .. "/" .. kind .. ".dat"
+                local info = private_entry(path, "reg", "rw-------")
+                if not info or not info.size or info.size < 1 or info.size > DAT_LIMIT then return nil end
+                files[kind] = { path = path, size = info.size }
+                total = total + info.size
+            end
+            -- Leave room for the settings, restore journal and filesystem metadata.
+            local available = platform.available_bytes(root)
+            if not available or available < total + 256 * 1024 then return nil, "storage_full" end
+            if not platform.private_dir(assets) then return nil end
 
             -- A saved profile only points at a pair after both files pass validation.
             for _, kind in ipairs(KINDS) do
-                local name = "/" .. kind .. ".dat"
-                local path = assets .. name
+                local path = assets .. "/" .. kind .. ".dat"
                 if platform.lstat(path) and not private_entry(path, "reg", "rw-------") then return nil end
-                local bytes = platform.read(dir .. name, DAT_LIMIT)
-                if not bytes or not platform.write(path, bytes, true) then return nil end
+                if not platform.copy_private(files[kind].path, path, files[kind].size) then return nil end
             end
             if not verify(dir, geo) then return nil end
         end
         return platform.sync_persistent(assets) and platform.sync_persistent(root)
     end
 
-    return { authorize = authorize, asset_path = asset_path, fetch_pair = fetch_pair, verify = verify, store = store }
+    local function pair_name(name)
+        local a, b = name:match("^([0-9a-f]+)%-([0-9a-f]+)$")
+        return valid_hash(a) and valid_hash(b)
+    end
+
+    local function discard_pair(path)
+        if not private_entry(path, "dir", "rwx------") then return true end
+        local entries = platform.list(path)
+        if not entries then return nil end
+        local files = {}
+        for name in entries do
+            if name ~= "." and name ~= ".." then
+                local base, nonce = name:match("^([a-z]+%.dat)%.([0-9a-f]+)$")
+                if not base then base = name end
+                if (base ~= "geoip.dat" and base ~= "geosite.dat") or (nonce and #nonce ~= 24)
+                    or not private_entry(path .. "/" .. name, "reg", "rw-------") then return true end
+                files[#files + 1] = path .. "/" .. name
+            end
+        end
+        for _, file in ipairs(files) do
+            if not platform.remove(file, false) then return nil end
+        end
+        return platform.rmdir(path) and platform.sync_persistent(path)
+    end
+
+    -- Caller owns the connection lock and has read all durable and runtime references.
+    local function collect(retained)
+        if type(retained) ~= "table" then return nil end
+        for name, keep in pairs(retained) do
+            if type(name) ~= "string" or not pair_name(name) or keep ~= true then return nil end
+        end
+        if not root or not platform.lstat(root) then return true end
+        if not private_entry(platform.config_dir, "dir", "rwx------") or not private_entry(root, "dir", "rwx------") then
+            return nil
+        end
+        local entries = platform.list(root)
+        if not entries then return nil end
+        for name in entries do
+            if pair_name(name) and not retained[name] and not discard_pair(root .. "/" .. name) then return nil end
+        end
+        return true
+    end
+
+    return { authorize = authorize, asset_path = asset_path, fetch_pair = fetch_pair, verify = verify,
+        stage = stage, store = store, collect = collect }
 end

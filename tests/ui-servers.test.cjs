@@ -45,10 +45,258 @@ test('server import, tap selection and wrapping at phone and desktop widths', { 
     async t => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luci-servers-'));
         const demo = path.join(dir, 'offline.html');
-        t.after(() => { fs.rmSync(demo, { force: true }); fs.rmdirSync(dir); });
+        const chromiumLog = path.join(dir, 'debug.log');
+        let browser;
+        t.after(async () => {
+            if (browser) await browser.close();
+            fs.rmSync(demo, { force: true });
+            fs.rmSync(chromiumLog, { force: true });
+            fs.rmdirSync(dir);
+        });
         execFileSync(process.env.PYTHON_BIN || 'python3', [path.join(__dirname, '../docs/ui-review/build-demo.py'), demo]);
-        const browser = await chromium.launch({ executablePath: executable, headless: true });
-        t.after(() => browser.close());
+        // Windows' headless shell writes debug.log to the inherited working directory.
+        const workingDirectory = process.cwd();
+        try {
+            process.chdir(dir);
+            browser = await chromium.launch({ executablePath: executable, headless: true });
+        } finally {
+            process.chdir(workingDirectory);
+        }
+
+        await t.test('independent catalogues, pending updates and named rules at 320px', async () => {
+            const context = await browser.newContext({ viewport: { width: 320, height: 820 }, isMobile: true, hasTouch: true });
+            try {
+                const page = await context.newPage();
+                page.setDefaultTimeout(6000);
+                const errors = [];
+                page.on('pageerror', error => errors.push(error.message));
+                page.on('dialog', dialog => dialog.accept());
+                await page.route(/^https?:/, route => { errors.push('unexpected network request'); return route.abort(); });
+                await page.goto(pathToFileURL(demo).href);
+                await page.evaluate(() => {
+                    const fetchDemo = window.fetch;
+                    window.requests = [];
+                    window.fetch = async (url, options) => {
+                        const action = url.split('/').pop();
+                        const body = Object.fromEntries(options.body);
+                        delete body.token;
+                        window.requests.push({ action, ...body });
+                        if (window.pauseRefresh && action === 'provider_refresh') {
+                            await new Promise(resolve => { window.resumeRefresh = resolve; });
+                        }
+                        if (window.pauseView === body.providerId && action === 'provider_view') {
+                            await new Promise(resolve => { window.resumeView = resolve; });
+                        }
+                        if (action === 'provider_remove' && window.blockDelete) {
+                            return new Response(JSON.stringify({ ok: true, blocked: true, reason: 'provider_referenced',
+                                dependents: [{ id: 'provider-2', name: 'Рабочая' }] }));
+                        }
+                        const response = await fetchDemo(url, options);
+                        if (action === 'provider_view' && window.profileState && body.providerId === 'provider-3') {
+                            const data = await response.json();
+                            if (window.profileState === 'broken') {
+                                data.verifiedSources = [];
+                                data.profileErrors = { happ: 'storage_full', incy: 'routing_invalid' };
+                            } else if (window.profileState === 'retained') {
+                                data.profileErrors = { happ: 'storage_full' };
+                                data.verifiedAt = { happ: 1704067200 };
+                            } else if (window.profileState === 'empty') {
+                                data.servers = [];
+                                data.lastError = 'subscription_unavailable';
+                            } else if (window.profileState === 'removed') {
+                                data.preferredServerId = 'removed-from-source';
+                            } else if (window.profileState === 'missing') {
+                                data.routingChoice = { mode: 'own', source: 'incy' };
+                                data.routingSources = data.verifiedSources = ['happ'];
+                                data.rulesMissing = true;
+                            }
+                            return new Response(JSON.stringify(data));
+                        }
+                        return response;
+                    };
+                });
+                const id = end => page.locator('[id$="-' + end + '"]');
+                const button = name => page.getByRole('button', { name, exact: true });
+                const provider = key => page.locator('[data-provider="' + key + '"]');
+                const rows = id('server-list').locator('label');
+                const service = page.locator('[class$="-connection-name"]');
+                const rule = id('subscription-rules');
+                const format = id('routing-format');
+                const visibility = async (locator, visible) => locator.waitFor({ state: visible ? 'visible' : 'hidden' });
+                const textIs = (which, value) => page.waitForFunction(([suffix, text]) =>
+                    document.querySelector('[id$="-' + suffix + '"]').textContent === text, [which, value]);
+                const change = async (key, label) => {
+                    await provider(key).tap();
+                    await textIs('opened-provider', 'Подписка «' + label + '»');
+                    await visibility(rows.first(), true);
+                };
+                const add = async (name, slug) => {
+                    await id('add-provider').tap();
+                    assert.equal(await id('subscription-url').getAttribute('type'), 'password');
+                    await id('provider-name').fill(name);
+                    await id('subscription-url').fill('https://subscription.example.invalid/' + slug);
+                    await id('get-servers').tap();
+                    await textIs('opened-provider', 'Подписка «' + name + '»');
+                    await visibility(rows.first(), true);
+                    assert.equal(await id('subscription-url').inputValue(), '');
+                };
+                const a = 'provider-1', b = 'provider-2', c = 'provider-3';
+                await add('Домашняя', 'home');
+                assert.equal(await rule.inputValue(), 'own');
+                assert.equal(await id('connect').isDisabled(), true, 'two formats need explicit selection');
+                await format.selectOption('happ');
+                const firstServer = await rows.first().locator('input').getAttribute('value');
+                await id('connect').tap();
+                await textIs('connection-status', 'Подключено');
+                await textIs('active-rules', 'Правила подписки «Домашняя» · Happ');
+                await add('Рабочая', 'work');
+                assert.match(await service.innerText(), /Домашняя/);
+                assert.match(await provider(a).innerText(), /Используется/);
+                assert.doesNotMatch(await provider(b).innerText(), /Используется/);
+                assert.equal(await rows.first().locator('[class$="-server-active"]').isVisible(), false);
+                assert.equal(await rule.inputValue(), 'none');
+                await add('Ещё один сервис', 'third');
+                await change(b, 'Рабочая');
+                assert.deepEqual(await rule.locator('option').evaluateAll(opts => opts.map(opt => opt.value)),
+                    ['own', 'none', 'provider:' + a, 'provider:' + c, 'manual']);
+                assert.equal(await rule.locator('[value="own"]').isDisabled(), true);
+                assert.equal(await rule.locator('[value="manual"]').isDisabled(), true);
+                assert.equal(await id('support-id').inputValue(), 'DEMO-2');
+                await rule.selectOption('provider:' + a);
+                assert.equal(await id('connect').isDisabled(), true);
+                await format.selectOption('incy');
+                await button('Сохранить выбор правил').tap();
+                await visibility(button('Сохранить выбор правил'), false);
+                await change(c, 'Ещё один сервис');
+                await page.evaluate(() => { window.pauseRefresh = true; });
+                await button('Обновить серверы').tap();
+                await page.waitForFunction(() => typeof window.resumeRefresh === 'function');
+                await change(b, 'Рабочая');
+                assert.equal(await rule.inputValue(), 'provider:' + a);
+                assert.equal(await format.inputValue(), 'incy');
+                await rows.nth(1).tap();
+                await id('check-server').tap();
+                await rows.nth(1).getByText('Недоступен', { exact: true }).waitFor();
+                assert.match(await service.innerText(), /Домашняя/);
+                await id('connect').tap();
+                await textIs('active-rules', 'Правила подписки «Домашняя» · INCY');
+                assert.match(await service.innerText(), /Рабочая/);
+                const sent = await page.evaluate(() => window.requests.filter(r => r.action === 'connect').at(-1));
+                assert.deepEqual([sent.providerId, sent.routingMode, sent.routingProviderId, sent.routingSource,
+                    sent.activeProviderId, sent.activeServer], [b, 'provider', a, 'incy', a, firstServer]);
+                const probe = await page.evaluate(() => window.requests.find(r => r.action === 'probe'));
+                assert.equal(probe.providerId, b);
+                assert.equal(probe.snapshot, sent.snapshot);
+                await page.evaluate(() => { window.pauseRefresh = false; window.resumeRefresh(); });
+                await visibility(id('disconnect'), true);
+                await textIs('opened-provider', 'Подписка «Рабочая»');
+                assert.equal(await rows.nth(1).locator('input').isChecked(), true);
+                await change(a, 'Домашняя');
+                await page.getByText('Управление подпиской', { exact: true }).tap();
+                assert.equal(await id('remove-subscription').isDisabled(), true);
+                assert.match(await button('Открыть «Рабочая»').innerText(), /Рабочая/);
+                assert.equal(await page.evaluate(() => window.requests.some(r => r.action === 'provider_link')), false);
+                await button('Показать ссылку').tap();
+                await textIs('stored-link', 'https://subscription.example.invalid/home');
+                await button('Переименовать').tap();
+                assert.equal(await id('stored-link').textContent(), '');
+                await id('provider-name').fill('Дом и семья');
+                await id('get-servers').tap();
+                await textIs('active-rules', 'Правила подписки «Дом и семья» · INCY');
+                await change(b, 'Рабочая');
+                assert.equal(await rows.nth(1).locator('input').isChecked(), true, 'restore last successful server');
+                assert.equal(await rows.nth(1).locator('[class$="-server-active"]').isVisible(), true);
+                await rows.nth(2).tap();
+                await id('connect').tap();
+                await page.getByText(/Продолжает работать «Рабочая/).waitFor();
+                assert.match(await service.innerText(), /Рабочая/);
+                assert.equal(await id('connection-status').innerText(), 'Подключено');
+                await page.evaluate(() => { window.pauseView = 'provider-3'; });
+                await provider(c).tap();
+                await page.waitForFunction(() => typeof window.resumeView === 'function');
+                await change(a, 'Дом и семья');
+                await page.evaluate(() => { window.pauseView = null; window.resumeView(); });
+                await textIs('opened-provider', 'Подписка «Дом и семья»');
+                assert.equal(await id('support-id').inputValue(), 'DEMO-1');
+                await page.evaluate(() => { window.profileState = 'broken'; });
+                await change(c, 'Ещё один сервис');
+                await page.getByText(/Недостаточно места для баз/).waitFor();
+                assert.equal(await id('connect').isDisabled(), true, 'no verified profile cannot connect silently');
+                await rule.selectOption('none');
+                assert.equal(await id('connect').isEnabled(), true);
+                await change(a, 'Дом и семья');
+                await page.evaluate(() => { window.profileState = 'retained'; });
+                await change(c, 'Ещё один сервис');
+                await page.getByText(/Доступна последняя проверенная версия от .*2024/).waitFor();
+                await change(b, 'Рабочая');
+                await page.evaluate(() => { window.profileState = 'missing'; });
+                await change(c, 'Ещё один сервис');
+                assert.equal(await rule.inputValue(), '');
+                assert.equal(await id('connect').isDisabled(), true);
+                await page.getByText(/Прежние правила больше не предлагаются/).waitFor();
+                await change(b, 'Рабочая');
+                await page.evaluate(() => { window.profileState = 'removed'; });
+                await change(c, 'Ещё один сервис');
+                assert.equal(await rows.locator('input:checked').count(), 0);
+                await page.getByText(/Сохранённого сервера больше нет/).waitFor();
+                await change(b, 'Рабочая');
+                await page.evaluate(() => { window.profileState = 'empty'; });
+                await provider(c).tap();
+                await page.getByText(/Поставщик не ответил на запрос обновления/).waitFor();
+                await visibility(rule, true);
+                await rule.selectOption('none');
+                assert.equal(await button('Сохранить выбор правил').isEnabled(), true);
+                assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+                await page.getByText('Управление подпиской', { exact: true }).tap();
+                await button('Заменить ссылку').tap();
+                assert.equal(await id('subscription-url').inputValue(), '');
+                await id('subscription-url').fill('https://subscription.example.invalid/replaced');
+                await id('get-servers').tap();
+                await visibility(id('get-servers'), false);
+                await page.getByText('Управление подпиской', { exact: true }).tap();
+                await button('Показать ссылку').tap();
+                await textIs('stored-link', 'https://subscription.example.invalid/replaced');
+                await page.evaluate(() => { window.blockDelete = true; });
+                await id('remove-subscription').tap();
+                await button('Открыть «Рабочая»').waitFor();
+                assert.equal(await id('remove-subscription').isDisabled(), true);
+                await button('Открыть «Рабочая»').tap();
+                await textIs('opened-provider', 'Подписка «Рабочая»');
+                assert.equal(await id('stored-link').textContent(), '');
+                await page.evaluate(() => { window.profileState = null; window.blockDelete = false; });
+                await change(c, 'Ещё один сервис');
+                await page.getByText('Управление подпиской', { exact: true }).tap();
+                await id('remove-subscription').tap();
+                await visibility(provider(c), false);
+                assert.match(await service.innerText(), /Рабочая/);
+                await id('add-provider').tap();
+                const nameField = id('provider-name');
+                const addCount = () => page.evaluate(() => window.requests.filter(req => req.action === 'provider_add').length);
+                const before = await addCount();
+                await id('subscription-url').fill('https://subscription.example.invalid/limits');
+                for (const [value, size] of [['Я'.repeat(81), 162], ['🌍'.repeat(41), 164], ['A'.repeat(161), 161]]) {
+                    await nameField.fill(value);
+                    const reason = 'Название занимает ' + size + ' из 160 байт. Сократите его.';
+                    assert.equal(await nameField.evaluate(el => el.validationMessage), reason);
+                    await textIs('provider-name-error', reason);
+                    await id('get-servers').tap();
+                    assert.equal(await addCount(), before);
+                    assert.equal(await nameField.evaluate(el => el.validity.customError), true);
+                }
+                for (const value of ['Я'.repeat(80), '🌍'.repeat(40)]) {
+                    await nameField.fill(value);
+                    assert.equal(await nameField.evaluate(el => el.checkValidity()), true);
+                    await visibility(id('provider-name-error'), false);
+                }
+                await id('get-servers').tap();
+                await textIs('opened-provider', 'Подписка «' + '🌍'.repeat(40) + '»');
+                assert.equal(await addCount(), before + 1);
+                assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+                assert.deepEqual(errors, []);
+            } finally {
+                await context.close();
+            }
+        });
 
         for (const width of [320, 360, 390, 1280]) {
             await t.test(width + 'px', async () => {
@@ -68,7 +316,7 @@ test('server import, tap selection and wrapping at phone and desktop widths', { 
                         const demoFetch = window.fetch;
                         window.fetch = async (url, options) => {
                             const response = await demoFetch(url, options);
-                            if (!url.endsWith('/subscription') || !response.ok) return response;
+                            if (!/\/provider_(?:add|view|refresh)$/.test(url) || !response.ok) return response;
                             const data = await response.json();
                             delete data.servers[1].details;
                             data.skipped.limit = 3;
@@ -137,7 +385,7 @@ test('server import, tap selection and wrapping at phone and desktop widths', { 
                     await tap(page.getByRole('button', { name: 'Включить авторезерв' }));
                     await page.waitForFunction(() => document.querySelector('[id$="-failover-status"]').textContent === 'Авторезерв сохранён.');
                     if (width === 320) {
-                        await tap(id('connect'));
+                        await tap(id('disconnect'));
                         await page.waitForFunction(() => document.querySelector('[id$="-connection-status"]').textContent === 'Отключено');
                         const largeProfile = profile + '\n#' + 'ф'.repeat(32000);
                         await page.evaluate(() => {

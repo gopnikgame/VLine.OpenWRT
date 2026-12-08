@@ -2,3 +2,6 @@
 /etc/vpn-routing/policy.json
 /etc/vpn-routing/routing-update.json
 /etc/vpn-routing/geodata/
+/etc/vpn-routing/connection.json
+/etc/vpn-routing/providers.json
+/etc/vpn-routing/provider-profiles/

@@ -46,6 +46,9 @@ const samples = {
   'lab-c': {result:'timeout'},
 };
 const jsonResponse = (value, status=200) => new Response(JSON.stringify(value), {status,headers:{'Content-Type':'application/json'}});
+const providers = new Map();
+let activeProviderId;
+let activeChoice;
 let demoList = null;
 let snapshotVersion = 0;
 let connected = null;
@@ -61,11 +64,14 @@ const networks = [
   {device:'br-guest',label:'Гостевая сеть',clients:[{address:'192.168.8.40',name:'Планшет'}]},
 ];
 function connection() {
-  const hasSubscription = demoList !== null;
-  const plan = failover && {...failover,state:connected && failover.enabled ? 'monitoring' : 'idle'};
-  const shared = {hasSubscription,hasSavedSubscription:savedSubscription,reserve,failover:plan};
+  const hasSubscription = providers.size > 0;
+  const plan = failover && {...failover,providerId:activeProviderId,state:connected && failover.enabled ? 'monitoring' : 'idle'};
+  const shared = {hasSubscription,hasSavedSubscription:savedSubscription,reserve,failover:plan,savedProviderId:activeProviderId};
+  const owner = activeChoice?.mode === 'provider' ? providers.get(activeChoice.providerId) : providers.get(activeProviderId);
   return connected ? {...shared,state:'connected',serverId:connected.id,serverName:connected.name,
-    serverDetails:connected.details,activeSource:connected === reserve ? 'reserve' : 'subscription'}
+    serverDetails:connected.details,activeSource:connected === reserve ? 'reserve' : 'subscription',
+    activeProviderId:connected === reserve ? undefined : activeProviderId,providerName:providers.get(activeProviderId)?.name,
+    routingMode:activeChoice?.mode || 'none',routingSource:activeChoice?.source,routingProviderId:owner?.id,routingProviderName:owner?.name}
     : {...shared,state:'disconnected',canConnect:capture !== null,...(capture ? {} : {runtimeReason:'capture_not_configured'})};
 }
 function fixtureDetails(value) {
@@ -104,12 +110,41 @@ globalThis.fetch = async (url, options) => {
   const input = options?.body;
   if (options?.method !== 'POST' || !(input instanceof URLSearchParams) || input.get('token') !== 'demo')
     return jsonResponse({ok:false,error:'invalid_request'},400);
-  if (action === 'status') {
-    const subscription = demoList ? {...demoProfile,...demoList} : undefined;
-    return jsonResponse({ok:true,...connection(),subscription});
+  const record = providers.get(input.get('providerId'));
+  const summary = p => ({id:p.id,name:p.name,serverCount:p.servers.length,updatedAt:p.updatedAt,metadata:p.metadata,
+    verifiedSources:p.verifiedSources,routingChoice:p.routingChoice,preferredServerId:p.preferredServerId});
+  const view = p => ({...summary(p),providerId:p.id,host:'subscription.example.invalid',snapshot:p.snapshot,servers:p.servers,
+    routingSources:p.routingSources,skipped:p.skipped,hasManualRouting:false});
+  if (action === 'status') return jsonResponse({ok:true,...connection()});
+  if (action === 'providers') return jsonResponse({ok:true,providers:[...providers.values()].map(summary),...connection()});
+  if (action === 'provider_add') {
+    const url = input.get('url'), name=input.get('name');
+    if (!url?.startsWith('https://subscription.example.invalid/')) return jsonResponse({ok:false,error:'invalid_request'},400);
+    const id='provider-'+ ++snapshotVersion;
+    const formats=providers.size === 1 ? [] : ['happ','incy'];
+    const p={id,name:name||'Демо-провайдер',url,snapshot:'catalog-'+snapshotVersion,servers:demoServers,routingSources:formats,verifiedSources:formats,
+      metadata:{...demoProfile.metadata,provider:name,supportId:'DEMO-'+snapshotVersion},
+      routingChoice:{mode:formats.length?'own':'none'},updatedAt:Math.floor(Date.now()/1000),skipped:{unsupported:1,invalid:1,limit:0}};
+    providers.set(id,p); return jsonResponse({ok:true,...view(p)});
   }
-  if (action === 'subscription_link')
-    return demoList ? jsonResponse({ok:true,url:demoUrl}) : jsonResponse({ok:false,error:'subscription_missing'},409);
+  if (action.startsWith('provider_')) {
+    if (!record) return jsonResponse({ok:false,error:'provider_not_found'},404);
+    if (action==='provider_link') return jsonResponse({ok:true,url:record.url});
+    if (action==='provider_routing') record.routingChoice={mode:input.get('routingMode'),
+      providerId:input.get('routingProviderId')||undefined,source:input.get('routingSource')||undefined};
+    if (action==='provider_rename') record.name=input.get('name');
+    if (action==='provider_replace') record.url=input.get('url');
+    if (action==='provider_refresh' || action==='provider_replace') {
+      record.updatedAt=Math.floor(Date.now()/1000);record.snapshot='catalog-'+ ++snapshotVersion;
+    }
+    if (action==='provider_remove') {
+      const dependents=[...providers.values()].filter(p=>p.routingChoice?.mode==='provider' && p.routingChoice.providerId===record.id).map(summary);
+      if (dependents.length || (connected && (activeProviderId===record.id || activeChoice?.providerId===record.id)))
+        return jsonResponse({ok:true,blocked:true,reason:dependents.length?'provider_referenced':'provider_in_use',dependents});
+      providers.delete(record.id);return jsonResponse({ok:true});
+    }
+    return jsonResponse({ok:true,...view(record)});
+  }
   if (action === 'save_reserve') {
     const details = fixtureDetails(input.get('link') || '');
     if (!details) return jsonResponse({ok:false,error:'invalid_server'},422);
@@ -162,22 +197,6 @@ globalThis.fetch = async (url, options) => {
     capture = {mode,interface:device,sources};
     return settings();
   }
-  if (action === 'subscription') {
-    if (input.get('url') !== demoUrl && !(input.get('saved') === '1' && demoList))
-      return jsonResponse({ok:false,error:'invalid_request'},400);
-    demoList = {snapshot:'demo-list-' + ++snapshotVersion,servers:demoServers,skipped:{unsupported:1,invalid:1,limit:0},routingSources:['happ','incy'],
-      routingSource:demoList?.routingSource,hasManualRouting:!!routing && !routing.fromSubscription};
-    return jsonResponse({ok:true,...demoProfile,...demoList});
-  }
-  if (action === 'remove_subscription') {
-    if (connected)
-      return jsonResponse({ok:false,error:'subscription_busy'},409);
-    demoList = null;
-    savedSubscription = false;
-    failover = undefined;
-    if (routing?.fromSubscription) routing = null;
-    return jsonResponse({ok:true,...connection()});
-  }
   if (action === 'connect' || action === 'probe' || action === 'disconnect') {
     await new Promise(resolve => setTimeout(resolve, 240));
     if (options.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -186,7 +205,7 @@ globalThis.fetch = async (url, options) => {
       return jsonResponse({ok:true,...connection()});
     }
     const server = reserve && input.get('snapshot') === reserve.id && input.get('server') === reserve.id ? reserve
-      : demoList && input.get('snapshot') === demoList.snapshot && demoServers.find(item => item.id === input.get('server'));
+      : record && input.get('snapshot') === record.snapshot && record.servers.find(item => item.id === input.get('server'));
     if (!server)
       return jsonResponse({ok:false,error:'stale_snapshot'},409);
     if (action === 'probe')
@@ -199,14 +218,10 @@ globalThis.fetch = async (url, options) => {
       connected = server;
       return jsonResponse({ok:true,...connection()});
     }
-    const source = input.get('routingSource') || demoList.routingSource;
-    if (!source && !demoList.hasManualRouting)
-      return jsonResponse({ok:false,error:'routing_choice_required'},409);
-    if (source) {
-      routing = source === 'none' ? null : {source,fromSubscription:true,managedGeo:true};
-      demoList.routingSource = source;
-      demoList.hasManualRouting = false;
-    }
+    activeProviderId=record.id;
+    demoList=record;
+    activeChoice={mode:input.get('routingMode'),source:input.get('routingSource')||undefined,providerId:input.get('routingProviderId')||undefined};
+    record.routingChoice=activeChoice;record.preferredServerId=server.id;
     connected = server;
     savedSubscription = true;
     return jsonResponse({ok:true,...connection()});
@@ -236,6 +251,8 @@ document.getElementById('demo-fill').addEventListener('click', () => {
   const input = document.getElementById('vpn-routing-subscription-url');
   if (input.readOnly) return;
   document.getElementById('vpn-routing-tab-connection').click();
+  document.getElementById('vpn-routing-add-provider').click();
+  document.getElementById('vpn-routing-provider-name').value = 'Домашняя';
   if (input.value !== demoUrl) {
     input.value = demoUrl;
     input.dispatchEvent(new Event('input', {bubbles:true}));

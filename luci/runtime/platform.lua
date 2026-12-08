@@ -6,7 +6,14 @@ local M = {
     config_dir = "/etc/vpn-routing",
     lstat = fs.lstat,
     list = fs.dir,
+    rename = fs.rename,
+    rmdir = fs.rmdir,
 }
+
+function M.available_bytes(path)
+    local stats = fs.statvfs(path)
+    if stats and stats.frsize and stats.bavail then return stats.frsize * stats.bavail end
+end
 
 function M.private_dir(path)
     if not fs.lstat(path) then fs.mkdir(path, 700) end
@@ -32,29 +39,36 @@ end
 
 function M.sync_persistent(path)
     local parent = path:match("^(.+)/[^/]+$")
-    if not parent or not sync_directory(parent) then return nil end
-    return parent == "/etc" or sync_directory("/etc")
+    while parent do
+        if not sync_directory(parent) then return nil end
+        if parent == "/etc" then return true end
+        parent = parent:match("^(.+)/[^/]+$")
+    end
 end
 
 function M.remove(path, durable)
     if not fs.unlink(path) then return nil end
     if not durable then return true end
-    return sync_directory(M.config_dir)
+    return M.sync_persistent(path)
 end
 
-function M.write(path, data, durable)
+local function write_block(file, data)
+    local written = 0
+    while written < #data do
+        local count = file:write(data, written)
+        if not count or count == 0 then return false end
+        written = written + count
+    end
+    return true
+end
+
+local function atomic_write(path, durable, fill)
     local suffix = M.random_hex(12)
     if not suffix then return nil end
     local tmp = path .. "." .. suffix
     local file = nixio.open(tmp, nixio.open_flags("wronly", "creat", "excl"), 600)
     if not file then return nil end
-    local written = 0
-    while written < #data do
-        local count = file:write(data, written)
-        if not count or count == 0 then break end
-        written = written + count
-    end
-    local synced = written == #data and file:sync()
+    local synced = fill(file) and file:sync()
     local closed = file:close()
     if synced and closed and fs.rename(tmp, path) then
         if not durable then return true end
@@ -63,6 +77,27 @@ function M.write(path, data, durable)
         return nil, "not_synced"
     end
     fs.unlink(tmp)
+end
+
+function M.write(path, data, durable)
+    return atomic_write(path, durable, function(file) return write_block(file, data) end)
+end
+
+function M.copy_private(source, destination, size)
+    local input = io.open(source, "rb")
+    if not input then return nil end
+    local ok, err = atomic_write(destination, true, function(file)
+        local total = 0
+        while total < size do
+            local block = input:read(math.min(16384, size - total))
+            if not block or #block == 0 or not write_block(file, block) then return false end
+            total = total + #block
+        end
+        local extra, read_error = input:read(1)
+        return extra == nil and read_error == nil
+    end)
+    input:close()
+    return ok, err
 end
 
 function M.random_hex(bytes)
@@ -87,7 +122,7 @@ end
 function M.with_workspace(fn)
     local nonce = M.random_hex(12)
     if not nonce or not M.private_dir(M.runtime_dir) then return nil, "storage_error" end
-    local dir = M.runtime_dir .. "/work-" .. M.uptime() .. "-" .. nonce
+    local dir = M.runtime_dir .. "/work-" .. M.uptime() .. "-" .. nixio.getpid() .. "-" .. nonce
     if not fs.mkdir(dir, 700) then return nil, "storage_error" end
     local ok, first, second = pcall(fn, dir)
     clean_workspace(dir)
@@ -100,8 +135,10 @@ local function sweep_workspaces()
     local entries = fs.dir(M.runtime_dir)
     if not entries then return end
     for name in entries do
-        local started, nonce = name:match("^work%-(%d+)%-(%x+)$")
-        if started and #nonce == 24 and now - tonumber(started) > 120 then
+        local started, pid, nonce = name:match("^work%-(%d+)%-(%d+)%-(%x+)$")
+        if not started then started, nonce = name:match("^work%-(%d+)%-(%x+)$") end
+        if started and #nonce == 24 and now - tonumber(started) > 120
+            and (not pid or not fs.lstat("/proc/" .. pid)) then
             local dir = M.runtime_dir .. "/" .. name
             local info = fs.lstat(dir)
             if info and info.type == "dir" and info.uid == 0 and info.modestr == "rwx------" then
@@ -111,9 +148,9 @@ local function sweep_workspaces()
     end
 end
 
-function M.with_lock(fn)
+local function with_lock(name, fn)
     if nixio.getuid() ~= 0 or not M.private_dir(M.runtime_dir) then return nil, "storage_error" end
-    local path = M.runtime_dir .. "/lock"
+    local path = M.runtime_dir .. "/" .. name
     local current = fs.lstat(path)
     if current and (current.type ~= "reg" or current.uid ~= 0 or current.modestr ~= "rw-------") then
         return nil, "storage_error"
@@ -131,6 +168,14 @@ function M.with_lock(fn)
     file:close()
     if not ok then return nil, "internal_error" end
     return first, second
+end
+
+function M.with_lock(fn)
+    return with_lock("lock", fn)
+end
+
+function M.with_provider_download(fn)
+    return with_lock("provider-download.lock", fn)
 end
 
 function M.executable(path)

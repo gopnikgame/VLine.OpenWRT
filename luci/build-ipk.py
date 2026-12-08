@@ -10,7 +10,7 @@ import runpy
 HERE = Path(__file__).resolve().parent
 ipk = runpy.run_path(str(HERE.parent / "install" / "package_ipk.py"))
 PACKAGE = ipk["APP"]
-VERSION = "0.4.0-1"
+VERSION = "0.5.0-1"
 KEEP = ipk["KEEP"]
 CONFLICTS = ipk["CONFLICTS"]
 LICENSE_PATH = ipk["LICENSE_PATH"]
@@ -32,11 +32,11 @@ FILES = {
         HERE / "htdocs/luci-static/resources/view/vpn-routing/preview.js",
     **{f"www/luci-static/resources/vpn-routing/{name}": HERE / f"htdocs/luci-static/resources/vpn-routing/{name}"
        for name in ("preview.css", "common.js", "subscription.js", "reserve.js", "failover.js",
-                    "connection.js", "routing.js", "dns.js", "settings.js")},
+                    "connection.js", "provider-rules.js", "routing.js", "dns.js", "settings.js")},
     **{f"usr/lib/vpn-routing/{name}": HERE.parent / name for name in ("route_core.lua", "route_json.lua")},
     **{f"usr/lib/vpn-routing/{name}.lua": HERE / f"runtime/{name}.lua"
        for name in ("platform", "device", "subscription", "probe", "capture", "guard", "service", "connection",
-                    "state", "policy", "catalog", "routing", "geodata", "dns", "dns_profiles", "backend",
+                    "state", "policy", "catalog", "providers", "provider_connection", "routing", "geodata", "dns", "dns_profiles", "backend",
                     "restore", "refresh", "failover", "server_protocols", "tunnel_profiles")},
     **EXECUTABLES,
 }

@@ -90,7 +90,7 @@ return function(json, platform, core, subscription, state, policy)
             return reserve_server(previous.reserve)
         elseif previous and previous.url then
             return { id = previous.serverId, name = previous.serverName, link = previous.link, format = previous.serverFormat,
-                url = previous.url, sourceHost = previous.sourceHost }
+                url = previous.url, sourceHost = previous.sourceHost, providerId = previous.providerId }
         end
     end
 
@@ -121,7 +121,7 @@ return function(json, platform, core, subscription, state, policy)
         return match
     end
 
-    local function update_failover(previous, current)
+    local function update_failover(previous, current, persist)
         if not previous or not previous.failover or previous.url ~= current.url
             or previous.sourceHost ~= current.sourceHost then return true end
         local plan = previous.failover
@@ -151,7 +151,7 @@ return function(json, platform, core, subscription, state, policy)
         if not revision then return nil, "storage_error" end
         previous.failover = json.object({ revision = revision, enabled = plan.enabled,
             autoReturn = plan.autoReturn, servers = members })
-        if not state.settings.write(previous) then return nil, "storage_error" end
+        if persist ~= false and not state.settings.write(previous) then return nil, "storage_error" end
         return true
     end
 
@@ -241,7 +241,7 @@ return function(json, platform, core, subscription, state, policy)
             local allowed, denied = subscription.permitted(previous.url, hosts, previous.sourceHost)
             if not allowed then return nil, denied end
             return { id = previous.serverId, name = previous.serverName, link = previous.link, format = previous.serverFormat,
-                url = previous.url, sourceHost = previous.sourceHost, metadata = previous.metadata }
+                url = previous.url, sourceHost = previous.sourceHost, metadata = previous.metadata, providerId = previous.providerId }
         end
         if err then return nil, err end
         local value = manual and manual.snapshot == params.snapshot and manual or automatic
@@ -313,6 +313,8 @@ return function(json, platform, core, subscription, state, policy)
         load = load_subscription, select = select_server, selected = selected_server, reserve = reserve_server,
         current = current_snapshot, displayed = displayed_subscription, info = info, metadata = subscription_metadata,
         fetch_refresh = fetch_refresh, save_refresh = save_refresh, sync = sync,
+        read_record = cache, save_record = save_subscription, public_servers = public_servers,
+        snapshots = snapshots, match = match_server, update_failover = update_failover, skipped = skipped_counts,
         has_cached = manual_cache.exists, clear = clear,
     }
 end

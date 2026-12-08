@@ -122,7 +122,7 @@ return function(json, platform, core, geodata)
         return profile.rules
     end
 
-    local function import(params, dir, validate_routing)
+    local function import(params, dir, validate_routing, deferred)
         local profile, err, urls = compile(params)
         if not profile then return nil, err end
 
@@ -139,8 +139,19 @@ return function(json, platform, core, geodata)
         local valid
         valid, err = validate_routing(dir, routes, assets)
         if not valid then return nil, err end
-        if urls and not geodata.store(dir, profile.geo) then return nil, "storage_error" end
+        if urls then
+            local save = deferred and geodata.stage or geodata.store
+            local ok, persist_error = save(dir, profile.geo)
+            if not ok then return nil, persist_error or "storage_error" end
+        end
         return profile
+    end
+
+    local function commit_staged(dir, profile)
+        if not profile.geo or not profile.geo.managed then return true end
+        local ok, err = geodata.store(dir, profile.geo, true)
+        if not ok then return nil, err or "storage_error" end
+        return true
     end
 
     local function import_happ(link, dir, validate_routing)
@@ -179,6 +190,8 @@ return function(json, platform, core, geodata)
 
     return {
         compile = compile, import = import, import_happ = import_happ,
+        stage = function(params, dir, validate_routing) return import(params, dir, validate_routing, true) end,
+        commit_staged = commit_staged, collect = geodata and geodata.collect,
         validate = validate, configure = configure, summary = summary,
         asset_path = asset_path,
     }

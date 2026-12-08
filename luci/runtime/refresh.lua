@@ -21,6 +21,10 @@ while true do
     local state = result and result.state
     local delay = delays[state]
     if delay then
+        -- The registry returns its next due time after completing one provider.
+        if type(result.nextPollSeconds) == "number" then
+            delay = math.max(1, math.min(interval, result.nextPollSeconds)) + platform.uptime() - started
+        end
         if once or state ~= "idle" then
             print("VPN Routing subscription refresh (" .. state .. ").")
             io.stdout:flush()

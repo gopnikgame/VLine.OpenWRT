@@ -58,6 +58,10 @@ const luaHarness = [
     '                assert(action == method)',
     '                if fixture.failure then return nil, fixture.failure end',
     '                if action == "probe" then return { result = "response", httpCode = 204, elapsedMs = 17 } end',
+    '                if action == "providers" or action:match("^provider_") then',
+    '                    for key, value in pairs(fixture.expectedParams or {}) do assert(params[key] == value) end',
+    '                    return { providerId = params.providerId }',
+    '                end',
     '                if action == "status" then return { state = "disconnected" } end',
     '                if action == "connect" then',
     '                    assert(params.activeServer == fixture.expectedActive)',
@@ -153,7 +157,9 @@ test('LuCI menu and POST paths inherit admin authentication', () => {
     const base = 'admin/network/vpn-routing';
     assert.deepEqual(menu[base].action, { type: 'view', path: 'vpn-routing/preview' });
     assert.equal(menu[base + '/restore'], undefined);
-    for (const suffix of ['preview', 'subscription', 'subscription_link', 'connect', 'disconnect', 'status', 'probe',
+    for (const suffix of ['providers', 'provider_view', 'provider_add', 'provider_link', 'provider_replace',
+        'provider_refresh', 'provider_rename', 'provider_remove', 'provider_routing',
+        'preview', 'subscription', 'subscription_link', 'connect', 'disconnect', 'status', 'probe',
         'remove_subscription', 'save_reserve', 'remove_reserve', 'save_failover',
         'settings', 'save_capture', 'save_routing', 'save_quic', 'save_subscription_user_agent',
         'dns_settings', 'check_dns', 'apply_dns']) {
@@ -184,6 +190,32 @@ test('LuCI saves ordered failover selections and requires an authenticated POST'
     assert.equal(call({ token, ...selection, snapshot: ['first', 'second'] }, options)[0], 400);
     assert.deepEqual(call({ token, ...selection }, { ...options, failure: 'stale_snapshot' }),
         [409, { ok: false, error: 'stale_snapshot' }]);
+});
+
+test('Provider actions require authenticated POST, bounded fields and explicit routing ownership', (t) => {
+    const call = fixtures(t);
+    const providerId = 'test-a';
+    const url = 'https://sub.example.test/a';
+    const forms = {
+        providers: {}, provider_view: { providerId }, provider_link: { providerId }, provider_rename: { providerId, name: 'Домашняя' },
+        provider_refresh: { providerId }, provider_remove: { providerId }, provider_add: { url, confirmHost: 'sub.example.test' },
+        provider_replace: { providerId, url }, provider_routing: { providerId, routingMode: 'provider', routingProviderId: 'test-b', routingSource: 'happ' },
+    };
+    for (const [method, params] of Object.entries(forms)) {
+        assert.equal(call({ token, ...params }, { method, expectedParams: params })[0], 200, method);
+        assert.equal(call({ token: 'wrong', ...params }, { method })[0], 403, method);
+        assert.equal(call({ token, ...params }, { method, env: { REQUEST_METHOD: 'GET' } })[0], 405, method);
+        assert.equal(call({ token, ...params, extra: 'x' }, { method })[0], 400, method);
+    }
+    for (const params of [
+        { providerId, routingMode: 'provider' },
+        { providerId, routingMode: 'provider', routingProviderId: providerId },
+        { providerId, routingMode: 'own', routingProviderId: 'test-b' },
+        { providerId, routingMode: 'none', routingSource: 'incy' },
+        { providerId: '../id', routingMode: 'manual' },
+    ]) assert.equal(call({ token, ...params }, { method: 'provider_routing' })[0], 400);
+    assert.equal(call({ token, providerId }, { method: 'provider_rename' })[0], 400);
+    assert.equal(call({ token, providerId, url }, { method: 'provider_link' })[0], 400);
 });
 
 test('LuCI DNS actions enforce authenticated POST and a bounded form', (t) => {

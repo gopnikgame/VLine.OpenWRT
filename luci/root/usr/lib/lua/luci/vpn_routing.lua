@@ -106,16 +106,26 @@ end
 
 local actions = {
     status = {},
-    subscription = { url = 8192 },
+    providers = {},
+    provider_view = { providerId = 128 },
+    provider_link = { providerId = 128 },
+    provider_add = { name = 160, url = 8192, confirmHost = 253 },
+    provider_rename = { providerId = 128, name = 160 },
+    provider_remove = { providerId = 128 },
+    provider_refresh = { providerId = 128 },
+    provider_replace = { providerId = 128, url = 8192, confirmHost = 253 },
+    provider_routing = { providerId = 128, routingMode = 12, routingProviderId = 128, routingSource = 12 },
+    subscription = { url = 8192, confirmHost = 253 },
     subscription_link = {},
     remove_subscription = {},
     save_reserve = { name = 160, link = 65536, snapshot = 128 },
     remove_reserve = { snapshot = 128 },
     save_reserve_routing = { snapshot = 128, routingLink = routing_link_limit },
-    save_failover = { enabled = 1, snapshot = 128, revision = 128, servers = 515, autoReturn = 1 },
-    connect = { server = 128, snapshot = 128, activeServer = 128, routingSource = 12 },
+    save_failover = { enabled = 1, snapshot = 128, revision = 128, servers = 515, autoReturn = 1, providerId = 128 },
+    connect = { server = 128, snapshot = 128, activeServer = 128, providerId = 128, activeProviderId = 128,
+        routingMode = 12, routingProviderId = 128, routingSource = 12 },
     disconnect = {},
-    probe = { server = 128, snapshot = 128 },
+    probe = { server = 128, snapshot = 128, providerId = 128 },
     settings = {},
     save_quic = { enabled = 1 },
     save_subscription_user_agent = { userAgent = 128 },
@@ -130,6 +140,8 @@ local actions = {
     save_routing = { source = 12 },
 }
 local failures = {
+    provider_missing = 409, provider_changed = 409, provider_duplicate = 409, provider_busy = 409,
+    provider_in_use = 409, provider_referenced = 409, provider_limit = 422, provider_name_invalid = 422, storage_full = 503,
     invalid_request = 400, invalid_url = 400, source_not_allowed = 400,
     hwid_limit_reached = 403,
     operation_pending = 409, stale_snapshot = 409, connection_changed = 409, capture_conflict = 409, settings_busy = 409,
@@ -162,13 +174,12 @@ local function action_form(params, action)
     elseif action == "apply_dns" and params.profile == "custom" then
         required = { profile = 20, address = 512, bootstrap = 15 }
     elseif action == "save_failover" and params.enabled == "0" then
-        required = { enabled = 1, revision = 128 }
+        required = { enabled = 1, revision = 128, providerId = 128 }
     elseif action == "subscription" and params.saved == "1" then
         required = { saved = 1 }
     end
     for key in pairs(params) do
-        if key ~= "token" and not required[key]
-            and not (action == "subscription" and not params.saved and key == "confirmHost") then
+        if key ~= "token" and not required[key] then
             return false
         end
     end
@@ -178,6 +189,10 @@ local function action_form(params, action)
             limit = 87400
         end
         local optional = key == "activeServer" or key == "routingSource" or key == "bootstrap" or key == "routingLink"
+            or key == "confirmHost" or key == "activeProviderId" or key == "routingProviderId"
+            or (key == "routingMode" and action == "connect")
+            or (key == "providerId" and (action == "connect" or action == "probe" or action == "save_failover"))
+            or (key == "name" and action == "provider_add")
             or (key == "snapshot" and action == "save_reserve")
             or (key == "revision" and action == "save_failover")
         local omitted = optional and value == nil
@@ -190,8 +205,16 @@ local function action_form(params, action)
             return false
         end
     end
-    if action == "connect" and params.routingSource ~= nil and params.routingSource ~= "happ"
-        and params.routingSource ~= "incy" and params.routingSource ~= "none" then return false end
+    if action == "connect" or action == "provider_routing" then
+        local mode, source = params.routingMode, params.routingSource
+        if source and source ~= "happ" and source ~= "incy" and source ~= "none" then return false end
+        if mode and mode ~= "own" and mode ~= "provider" and mode ~= "manual" and mode ~= "none" then return false end
+        if (mode == "provider") ~= (params.routingProviderId ~= nil) then return false end
+        if mode and not params.providerId then return false end
+        if mode == "provider" and (params.routingProviderId == params.providerId or source == "none") then return false end
+        if (mode == "manual" or mode == "none") and source and source ~= "none" then return false end
+        if params.activeProviderId and not params.activeServer then return false end
+    end
     if action == "save_quic" then return params.enabled == "0" or params.enabled == "1" end
     return true
 end
@@ -238,6 +261,15 @@ end
 
 return {
     preview = preview,
+    providers = function() return connection("providers") end,
+    provider_view = function() return connection("provider_view") end,
+    provider_add = function() return connection("provider_add") end,
+    provider_link = function() return connection("provider_link") end,
+    provider_rename = function() return connection("provider_rename") end,
+    provider_remove = function() return connection("provider_remove") end,
+    provider_refresh = function() return connection("provider_refresh") end,
+    provider_replace = function() return connection("provider_replace") end,
+    provider_routing = function() return connection("provider_routing") end,
     status = function() return connection("status") end,
     subscription = function() return connection("subscription") end,
     subscription_link = function() return connection("subscription_link") end,

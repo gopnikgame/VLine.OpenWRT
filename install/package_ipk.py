@@ -43,11 +43,16 @@ APP_DIRECTORIES = (
     f"www/luci-static/resources/view/{ROUTING_ID}/",
     f"www/luci-static/resources/{ROUTING_ID}/",
 )
-KEEP_CONTENTS = (
+LEGACY_KEEP_CONTENTS = (
     f"/etc/{ROUTING_ID}-hwid\n"
     f"/etc/{ROUTING_ID}/policy.json\n"
     f"/etc/{ROUTING_ID}/routing-update.json\n"
     f"/etc/{ROUTING_ID}/geodata/\n"
+).encode("ascii")
+KEEP_CONTENTS = LEGACY_KEEP_CONTENTS + (
+    f"/etc/{ROUTING_ID}/connection.json\n"
+    f"/etc/{ROUTING_ID}/providers.json\n"
+    f"/etc/{ROUTING_ID}/provider-profiles/\n"
 ).encode("ascii")
 
 
@@ -137,7 +142,9 @@ def _app_control(compressed):
     return version, installed, hooks
 
 
-def _validate_app_data(compressed, installed):
+def _validate_app_data(compressed, installed, version):
+    version_parts = tuple(map(int, re.split(r"[.-]", version)))
+    keep_contents = KEEP_CONTENTS if version_parts >= (0, 5, 0, 1) else LEGACY_KEEP_CONTENTS
     with _gzip_tar(compressed, 8 * MIB, "app data archive") as payload:
         if LICENSE_PATH and member(payload, LICENSE_PATH, 32 * 1024) != (ROOT / "LICENSE").read_bytes():
             raise ValueError("Unexpected application license")
@@ -160,7 +167,7 @@ def _validate_app_data(compressed, installed):
             parents.update(path.parents)
             if name == KEEP:
                 with payload.extractfile(entry) as keep:
-                    if keep.read(len(KEEP_CONTENTS) + 1) != KEEP_CONTENTS:
+                    if keep.read(len(keep_contents) + 1) != keep_contents:
                         raise ValueError(f"Unexpected {PRODUCT_NAME} sysupgrade keep list")
         if directories - parents or files & parents:
             raise ValueError("Unexpected directory in app data")
@@ -179,5 +186,5 @@ def app_metadata(data):
         control = member(app, "control.tar.gz", 64 * 1024)
         payload = member(app, "data.tar.gz", 2 * MIB)
     version, installed, hooks = _app_control(control)
-    _validate_app_data(payload, installed)
+    _validate_app_data(payload, installed, version)
     return version, installed, payload, hooks

@@ -2,27 +2,36 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local store = dofile(directory .. "state.lua")(json, platform, core, subscription, capture, routing)
     local policy = dofile(directory .. "policy.lua")(json, platform, core, subscription, capture, routing, service, store)
     local catalog = dofile(directory .. "catalog.lua")(json, platform, core, subscription, store, policy)
+    local providers = dofile(directory .. "providers.lua")(json, platform, core, subscription, store, catalog, routing)
+    local multi = dofile(directory .. "provider_connection.lua")(json, platform, subscription, routing, service,
+        device, store, policy, providers)
     local recovery_delay = 45
     local failure_threshold = 3
     local recovery_threshold = 3
     local alternate_probe_url = "https://cp.cloudflare.com/generate_204"
     local recover_routing
 
-    local function with_routing(previous_config, config, callback)
-        if json.equal(previous_config.value, config.value) then return callback() end
-        local recorded, record_error = store.rollback.begin(previous_config.value)
-        if not recorded then return nil, record_error end
+    local function with_routing(previous_config, config, callback, protect_selection, outer_rollback)
+        local unchanged = json.equal(previous_config.value, config.value)
+        if unchanged and not protect_selection then return callback() end
+        if not outer_rollback then
+            local recorded, record_error = store.rollback.begin(previous_config.value)
+            if not recorded then return nil, record_error end
+        end
         -- Candidate rules/DAT have passed the compiler and Xray before they become boot intent.
-        local written, err = store.policy.write(config.value)
+        local written, err = true, nil
+        if not unchanged then written, err = store.policy.write(config.value) end
         if not written then
-            if not recover_routing() then return nil, "rollback_failed" end
+            if not outer_rollback and not recover_routing() then return nil, "rollback_failed" end
             return nil, err
         end
         local ok, result, failure, committed = pcall(callback)
-        if not ok or (not result and not committed) then
-            if not recover_routing() then return nil, "rollback_failed" end
-        elseif not store.rollback.remove() then
-            return nil, "storage_error"
+        if not outer_rollback then
+            if not ok or (not result and not committed) then
+                if not recover_routing() then return nil, "rollback_failed" end
+            elseif not store.rollback.remove() then
+                return nil, "storage_error"
+            end
         end
         if not ok then return nil, "apply_failed" end
         return result, failure
@@ -31,6 +40,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local function stable(operation, previous)
         return previous and operation.generation == previous.generation
             and operation.activeSource == previous.activeSource and not operation.stopping
+            and (not operation.providerId or operation.providerId == previous.providerId)
     end
 
     local function connection_ready(dir, operation, previous, asset_dir)
@@ -54,6 +64,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local networks, inventory = capture.networks(dir)
         if not networks then return nil, "settings_unavailable" end
 
+        local policy_written
         if action == "save_capture" then
             local requested = json.object({ interface = params.interface, mode = params.mode })
             if params.sources ~= nil then
@@ -69,14 +80,27 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 profile, err = routing.import(params, dir, service.validate_routing)
                 if not profile then return nil, err end
             end
-            config.routing, config.value.routing = profile, profile
-            config.binding, config.value.routingSubscription = nil, nil
+            local next_config = policy.with_profile(config, profile)
+            if providers.exists() then
+                local recorded, record_error = providers.begin_manual(previous, config)
+                if not recorded then return nil, record_error end
+                local written, write_error = multi.commit_transaction(previous, config, function()
+                    local saved, save_error = providers.manual(profile, previous, config)
+                    if not saved then return nil, save_error end
+                    return store.policy.write(next_config.value)
+                end, recover_routing)
+                if not written then return nil, write_error end
+                policy_written = true
+                local collected, collect_error = multi.collect(previous, next_config)
+                if not collected then return nil, collect_error end
+            end
+            config = next_config
         elseif action == "save_subscription_user_agent" then
             if not subscription.valid_user_agent(params.userAgent) then return nil, "invalid_user_agent" end
             config.value.subscriptionUserAgent = params.userAgent
         end
 
-        if action ~= "settings" then
+        if action ~= "settings" and not policy_written then
             local written, write_error = store.policy.write(config.value)
             if not written then return nil, write_error end
         end
@@ -116,8 +140,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local function failover_health(previous, selected)
         local state = store.health.read()
         if state and state.revision == previous.failover.revision and state.generation == previous.generation
-            and state.serverId == selected.id then return state end
-        return { revision = previous.failover.revision, generation = previous.generation, serverId = selected.id }
+            and state.providerId == previous.providerId and state.serverId == selected.id then return state end
+        return { revision = previous.failover.revision, generation = previous.generation,
+            providerId = previous.providerId, serverId = selected.id }
     end
 
     local function public_failover(previous)
@@ -222,7 +247,24 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if result.failover and result.failover.state == "unavailable" and result.state ~= "disconnected" then
             result.state = "degraded"
         end
-        result.subscription = catalog.info(previous)
+        if providers.exists() then
+            local config, err = policy.read()
+            if not config then return nil, err end
+            local decorated, provider_error = multi.decorate(result, previous, config)
+            if not decorated then return nil, provider_error end
+            if result.savedProviderId then
+                result.subscription, err = providers.view(result.savedProviderId, previous, config)
+                if err then return nil, err end
+            end
+        else
+            result.subscription = catalog.info(previous)
+            local id = providers.legacy_saved_id(previous)
+            if id then
+                result.savedProviderId = id
+                if result.failover then result.failover.providerId = id end
+                if previous.resume and previous.activeSource ~= "reserve" then result.activeProviderId = id end
+            end
+        end
         return result
     end
 
@@ -338,6 +380,10 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     end
 
     local function save_failover(dir, params, operation, previous)
+        local config, config_error = policy.read()
+        if not config then return nil, config_error end
+        local owner = providers.exists() and multi.active_id(previous, config)
+        if params.providerId and params.providerId ~= owner then return nil, "stale_snapshot" end
         local old = previous and previous.failover
         if params.revision ~= (old and old.revision) then return nil, "stale_snapshot" end
         if params.enabled == "0" and not old then return status(dir, operation, previous) end
@@ -349,7 +395,9 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             members, auto_return = old.servers, old.autoReturn
         elseif params.enabled == "1" and type(params.servers) == "string"
             and (params.autoReturn == "0" or params.autoReturn == "1") then
-            local current, err = catalog.current(previous)
+            local current, err
+            if owner then current, err = providers.current(owner, previous, config)
+            else current, err = catalog.current(previous) end
             if err then return nil, err end
             if not current or current.snapshot ~= params.snapshot or current.url ~= previous.url
                 or current.sourceHost ~= previous.sourceHost then return nil, "stale_snapshot" end
@@ -382,6 +430,10 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             autoReturn = auto_return, servers = members })
         if not store.valid_failover(previous.failover) then return nil, "failover_invalid" end
         if not store.settings.write(previous) then return nil, "storage_error" end
+        if owner then
+            local saved, save_error = providers.set_plan(owner, previous.failover, previous, config)
+            if not saved then return nil, save_error end
+        end
         return status(dir, operation, previous)
     end
 
@@ -439,10 +491,18 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             for key, value in pairs(previous or {}) do new_settings[key] = value end
             new_settings.generation, new_settings.resume, new_settings.scope = generation, true, config.capture
             new_settings.activeSource = server.source
+            multi.apply_selection(new_settings, config)
             if not server.source then
                 if previous and (previous.url ~= server.url or previous.sourceHost ~= server.sourceHost) then
                     new_settings.failover = nil
                 end
+                if server.providerId and (not previous or previous.providerId ~= server.providerId
+                    or previous.url ~= server.url or previous.sourceHost ~= server.sourceHost) then
+                    local plan, plan_error = providers.plan(server.providerId, previous, config)
+                    if plan_error then return nil, plan_error end
+                    new_settings.failover = plan
+                end
+                new_settings.providerId = server.providerId
                 local unchanged = previous and previous.url == server.url and previous.sourceHost == server.sourceHost
                     and previous.serverId == server.id and previous.link == server.link
                 if unchanged then
@@ -463,6 +523,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         local operation = {
             generation = generation, scope = config.capture, serverId = server.id, serverName = server.name,
             activeSource = server.source,
+            providerId = server.providerId or (server.source and previous and previous.providerId) or nil,
             visionUdp443 = config.value.visionUdp443,
             startedAt = platform.uptime(), serviceArmed = false, captureArmed = false, stopping = restore_generation ~= nil,
             healthPort = candidate.health_port,
@@ -557,7 +618,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return true
     end
 
-    local function replace_server(dir, config, operation, previous, server, rollback_config, outbound)
+    local function replace_server(dir, config, operation, previous, server, rollback_config, outbound, primary)
         local scope, scope_error = saved_scope(previous)
         if not scope then return nil, scope_error end
         config.capture = scope
@@ -565,7 +626,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if not candidate then return nil, validation_error end
         local stopped, stop_error = stop_under_guard(dir, scope, operation)
         if not stopped then return nil, stop_error end
-        local connected, err, committed = connect(dir, config, server, previous, previous.generation, candidate)
+        local connected, err, committed = connect(dir, config, server, primary or previous, previous.generation, candidate)
         if connected then return connected end
         if committed then return nil, err, true end
         local saved_now, saved_error = store.settings.read()
@@ -620,15 +681,14 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             end
         elseif entry.available and subscription.permitted(previous.url, config.hosts, previous.sourceHost) then
             return { id = entry.id, name = entry.name, link = entry.link, format = entry.format, url = previous.url,
-                sourceHost = previous.sourceHost }
+                sourceHost = previous.sourceHost, providerId = previous.providerId }
         end
     end
 
-    local function active_health(dir, config, operation, previous)
-        if not connection_ready(dir, operation, previous) then return false end
-        local password = service.health_password(operation.healthPort)
+    local function tunnel_health(dir, config, port)
+        local password = service.health_password(port)
         if not password then return nil, "probe_failed" end
-        local response, err = head_on_tunnel(operation.healthPort, password, config.probe_url, dir, true)
+        local response, err = head_on_tunnel(port, password, config.probe_url, dir, true)
         if not response then return nil, err end
         return healthy(response)
     end
@@ -641,7 +701,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
     local function record_switch(previous, server, state, transition)
         return record_health({
             generation = previous.generation, revision = previous.failover.revision,
-            serverId = server.id, reason = transition,
+            serverId = server.id, providerId = previous.providerId, reason = transition,
         }, state, transition)
     end
 
@@ -681,7 +741,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 if committed then return nil, err end
             end
             if err ~= "check_failed" and err ~= "invalid_server" and err ~= "apply_failed"
-                and err ~= "routing_check_failed" and not (server.routing and err == "routing_assets") then
+                and err ~= "routing_check_failed" and err ~= "routing_assets" then
                 return nil, err
             end
         end
@@ -697,7 +757,10 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         if operation and pending(operation, previous) then return nil, "operation_pending" end
         local config, err = policy.read()
         if not config then return nil, err end
-        local reachable, probe_error = active_health(dir, config, operation, previous)
+        local reachable, probe_error = false, nil
+        if connection_ready(dir, operation, previous) then
+            reachable, probe_error = tunnel_health(dir, config, operation.healthPort)
+        end
         if reachable == nil then return nil, probe_error or "probe_failed" end
 
         local health = failover_health(previous, selected)
@@ -761,6 +824,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             if operation or (previous and previous.resume) then
                 if not guard.start(scope, dir) then return nil, "rollback_failed" end
             end
+            if transaction.providers and not providers.restore_registry(transaction.providers) then return nil, "rollback_failed" end
             if not store.policy.write(transaction.policy) then return nil, "rollback_failed" end
             if previous then
                 if not store.settings.write(previous) then return nil, "rollback_failed" end
@@ -778,6 +842,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                     and (operation.visionUdp443 == true) == (config.value.visionUdp443 == true)
                     and connection_ready(dir, operation, checked, assets)
                     and service.routing_matches(profile and profile.rules, operation.healthPort)
+                if ready then ready = tunnel_health(dir, config, operation.healthPort) end
                 if not ready then
                     if operation and not cleanup(dir, operation) then return nil, "rollback_failed" end
                     local plan = checked.failover
@@ -795,6 +860,13 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 if not guard.stop(scope, dir) then return nil, "rollback_failed" end
             end
             if not store.rollback.remove() then return nil, "rollback_failed" end
+            if providers.exists() then
+                local config, config_error = policy.read()
+                if not config then return nil, config_error end
+                if transaction.providers and not providers.sweep(previous, config) then return nil, "storage_error" end
+                local retained, gc_error = multi.collect(previous, config)
+                if not retained then return nil, gc_error end
+            end
             return true
         end)
     end
@@ -865,23 +937,197 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         return { state = refresh.current and refresh.current.snapshot == value.snapshot and "unchanged" or "updated" }
     end
 
+    local function select_server(params, config, previous)
+        if params.providerId then
+            return providers.select(params.providerId, params.snapshot, params.server, config, previous)
+        end
+        if not providers.exists() then return catalog.select(params, config.hosts, previous) end
+        if previous and previous.reserve and previous.reserve.id == params.server and params.server == params.snapshot then
+            return catalog.reserve(previous.reserve)
+        end
+        -- An older client only sends a snapshot and server. Resolve both inside one
+        -- current provider catalog; a retired URL's singleton cache cannot select a server.
+        local index, err = providers.ensure(previous, config)
+        if not index then return nil, err end
+        local saved = previous and previous.url and params.snapshot == (previous.primarySnapshot or previous.generation)
+            and multi.active_id(previous, config)
+        local owner
+        for _, row in ipairs(index.providers) do
+            if row.snapshot == params.snapshot or row.id == saved then
+                if owner then return nil, "stale_snapshot" end
+                owner = row.id
+            end
+        end
+        if not owner then return nil, "stale_snapshot" end
+        return providers.select(owner, params.snapshot, params.server, config, previous)
+    end
+
+    local function apply_refresh(dir, view, refreshed_id, previous, config, replacing)
+        if not previous or not previous.url then return "updated" end
+        local id = replacing and replacing.id or multi.active_id(previous, config)
+        if not id then return "updated" end
+        refreshed_id = refreshed_id or view.providerId or view.id
+        local choice = replacing and replacing.choice or multi.saved_choice(previous, config)
+        local owner = choice.mode == "own" and id or (choice.mode == "provider" and choice.providerId)
+        if id ~= refreshed_id and owner ~= refreshed_id then return "updated" end
+        local operation, read_error = store.operation.read()
+        if read_error then return nil, read_error end
+        if operation and pending(operation, previous) then return nil, "operation_pending" end
+        local selected = { providerId = id, id = previous.serverId, name = previous.serverName,
+            format = previous.serverFormat, link = previous.link, url = previous.url, sourceHost = previous.sourceHost }
+        local found
+        if id == refreshed_id then
+            local selection_error
+            found, selection_error = providers.select(id, view.snapshot, previous.serverId, config, previous)
+            if not found and selection_error ~= "stale_snapshot" then return nil, selection_error end
+            if found then selected = found end
+        end
+        local next_config = config
+        if owner == refreshed_id or (replacing and id == refreshed_id and choice.mode == "none") then
+            local source = choice.source or config.routing and config.routing.source
+            local offered
+            for _, format in ipairs(view.routingSources or {}) do if format == source then offered = true end end
+            if source and (not offered or view.profileErrors and view.profileErrors[source]) then
+                if replacing then return nil, (view.profileErrors or {})[source] or "routing_choice_required" end
+                if not found then return "retained" end
+            else
+                local next_error
+                next_config, next_error = multi.configure(id, choice, previous, config)
+                if not next_config then return nil, next_error end
+            end
+        end
+        local changed_rules = not json.equal(config.routing, next_config.routing)
+        local changed_policy = not json.equal(config.value, next_config.value)
+        local changed_server = found and found.link ~= previous.link
+        local changed_url = found and (found.url ~= previous.url or found.sourceHost ~= previous.sourceHost)
+        local standalone = previous.activeSource == "reserve"
+        local waiting = not operation and previous.resume and previous.failover and previous.failover.enabled
+            and failover_position(previous.failover, catalog.selected(previous))
+        if waiting then
+            if replacing then return nil, "operation_pending" end
+            return "retained"
+        end
+        local reconfigure = previous.resume and ((not standalone and changed_server)
+            or (changed_rules and not active_reserve_routing(previous)))
+        local changed_metadata = found and (found.name ~= previous.serverName or found.format ~= previous.serverFormat)
+        if not changed_policy and not changed_server and not changed_url and not changed_metadata then
+            return id == refreshed_id and not found and "retained" or "unchanged"
+        end
+        local updated = json.decode(json.encode(previous))
+        updated.providerId = id
+        if found then
+            updated.serverName, updated.serverFormat, updated.link = found.name, found.format, found.link
+            updated.url, updated.sourceHost = found.url, found.sourceHost
+            if changed_url then
+                local plan, plan_error = providers.plan(id, previous, config)
+                if plan_error then return nil, plan_error end
+                updated.failover, updated.metadata = plan, catalog.metadata(found.metadata)
+            end
+        end
+        multi.apply_selection(updated, next_config)
+        local outcome, err = with_routing(config, next_config, function()
+            if reconfigure then
+                local target = standalone and catalog.reserve(previous.reserve) or selected
+                return replace_server(dir, next_config, operation, previous, target, config, nil, standalone and updated)
+            end
+            if not json.equal(updated, previous) and not store.settings.write(updated) then return nil, "storage_error" end
+            return { state = "updated" }
+        end, changed_server or changed_url or changed_policy, replacing)
+        if not outcome then return nil, err end
+        local committed, saved_error = store.settings.read()
+        if saved_error then return nil, saved_error end
+        local saved, remember_error = multi.remember(committed, next_config)
+        if not saved then return nil, remember_error end
+        return reconfigure and "reconnected" or "updated"
+    end
+
+    local function provider_action(dir, action, params, operation, previous)
+        local config, err = policy.read()
+        if not config then return nil, err end
+        local id = params.providerId
+        if action == "providers" then
+            if previous and previous.providerId then
+                local saved, save_error = multi.remember(previous, config)
+                if not saved then return nil, save_error end
+            end
+            local list, list_error = providers.list(previous, config)
+            if not list then return nil, list_error end
+            return multi.decorate(list, previous, config, list)
+        elseif action == "provider_link" then
+            return providers.link(id, previous, config)
+        elseif action == "provider_rename" then
+            return providers.rename(id, params.name, previous, config)
+        elseif action == "provider_routing" then
+            if (operation or previous and previous.resume) and id == multi.active_id(previous, config) then
+                return nil, "settings_busy"
+            end
+            local requested = multi.request_choice(params)
+            if not requested then return nil, "invalid_request" end
+            local resolved, choice_error = providers.choose(id, requested, previous, config)
+            if not resolved then return nil, choice_error end
+            if previous and not previous.resume and id == multi.active_id(previous, config) then
+                local updated_config, config_error = multi.configure(id, resolved.choice, previous, config)
+                if not updated_config then return nil, config_error end
+                local updated = json.decode(json.encode(previous))
+                updated.providerId = id
+                multi.apply_selection(updated, updated_config)
+                local applied, apply_error = with_routing(config, updated_config, function()
+                    return store.settings.write(updated)
+                end, true)
+                if not applied then return nil, apply_error or "storage_error" end
+                previous, config = updated, updated_config
+            end
+            local saved, save_error = providers.set_choice(id, resolved.choice, previous, config)
+            if not saved then return nil, save_error end
+            local cleaned, clean_error = multi.collect(previous, config)
+            if not cleaned then return nil, clean_error end
+            return providers.view(id, previous, config)
+        elseif action ~= "provider_remove" then
+            return nil, "invalid_request"
+        end
+
+        local allowed, remove_error = providers.can_remove(id, previous, config)
+        if not allowed or allowed.blocked then return allowed, remove_error end
+        if previous and id == multi.active_id(previous, config) then
+            if operation or previous.resume then return nil, "subscription_busy" end
+            if guard.inspect(saved_scope(previous), dir) ~= "absent" then return nil, "subscription_busy" end
+            local detached = previous.reserve and json.object({ reserve = previous.reserve, generation = previous.generation,
+                activeSource = previous.activeSource, resume = false, scope = previous.scope }) or nil
+            local next_config = config.binding and policy.with_profile(config, nil, nil) or config
+            local removed, detach_error = with_routing(config, next_config, function()
+                if detached then return store.settings.write(detached) end
+                return store.settings.remove()
+            end, true)
+            if not removed then return nil, detach_error or "storage_error" end
+            previous, config = detached, next_config
+        end
+        local response, delete_error = providers.remove(id, previous, config)
+        if not response or response.blocked then return response, delete_error end
+        local cleaned, clean_error = multi.collect(previous, config)
+        if not cleaned then return nil, clean_error end
+        return response
+    end
+
     local function handle(action, params)
         local recovered, recovery_error = recover_routing(action == "disconnect", action == "failover_tick")
         if not recovered then return nil, recovery_error end
         if action == "subscription" or action == "probe" then
             local config, err = policy.read()
             if not config then return nil, err end
-            if action == "subscription" then return catalog.load(params.url, config, params.confirmHost, params.saved == "1") end
+            if action == "subscription" then
+                if providers.exists() then return nil, "operation_pending" end
+                return catalog.load(params.url, config, params.confirmHost, params.saved == "1")
+            end
             local previous, saved_error = store.settings.read()
             if saved_error then return nil, saved_error end
-            local server, select_error = catalog.select(params, config.hosts, previous)
+            local server, select_error = select_server(params, config, previous)
             if not server then return nil, select_error end
             return platform.with_workspace(function(dir)
                 local outbound, render_error = probe.outbound(dir, server.link, config.value.visionUdp443)
                 if not outbound then return nil, render_error end
                 local checked, check_error = probe.check(outbound, config.probe_url)
                 if not checked then return nil, check_error end
-                return { method = "HEAD", serverId = server.id, result = checked.result,
+                return { method = "HEAD", serverId = server.id, providerId = server.providerId, result = checked.result,
                     httpCode = checked.httpCode, elapsedMs = checked.elapsedMs }
             end)
         end
@@ -898,18 +1144,39 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
         if previous_error and action ~= "disconnect" then return nil, previous_error end
         if action == "subscription_link" then
+            if providers.exists() then
+                local config, config_error = policy.read()
+                if not config then return nil, config_error end
+                local id, id_error = multi.legacy_id(previous, config)
+                if not id then return nil, id_error end
+                return providers.link(id, previous, config)
+            end
             local displayed, _, err = catalog.displayed(previous)
             if not displayed then return nil, err or "subscription_missing" end
             return { url = displayed.url }
         end
         if (action == "restore" or action == "arm_guard") and not resume then return { state = "disconnected" } end
         return platform.with_workspace(function(dir)
+            if action == "providers" or action:match("^provider_") then
+                return provider_action(dir, action, params, operation, previous)
+            end
             if action == "status" then return status(dir, operation, previous) end
             if action == "save_quic" then return save_quic(dir, params, operation, previous) end
             if action == "save_failover" then return save_failover(dir, params, operation, previous) end
             if action == "failover_tick" then return failover_tick(dir, operation, previous) end
             if action == "disconnect" then return disconnect(dir, operation, previous) end
-            if action == "remove_subscription" then return remove_subscription(dir, operation, previous) end
+            if action == "remove_subscription" then
+                if not providers.exists() then return remove_subscription(dir, operation, previous) end
+                local config, policy_error = policy.read()
+                if not config then return nil, policy_error end
+                local id, id_error = multi.legacy_id(previous, config)
+                if not id then return nil, id_error end
+                local changed, remove_error = provider_action(dir, "provider_remove", { providerId = id }, operation, previous)
+                if not changed or changed.blocked then return nil, remove_error or "subscription_busy" end
+                local saved, saved_error = store.settings.read()
+                if saved_error then return nil, saved_error end
+                return status(dir, operation, saved)
+            end
             if action == "save_reserve" or action == "remove_reserve" or action == "save_reserve_routing" then
                 return reserve_action(dir, action, params, operation, previous)
             end
@@ -923,32 +1190,64 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 local active = catalog.selected(previous)
                 if not resume or not operation or not stable(operation, previous)
                     or not operation.serviceArmed or not operation.captureArmed
-                    or operation.serverId ~= active.id or params.activeServer ~= active.id
-                    or params.server == active.id then return nil, "connection_changed" end
+                    or operation.serverId ~= active.id or params.activeServer ~= active.id then return nil, "connection_changed" end
+                if params.activeProviderId or params.providerId then
+                    local active_config, config_error = policy.read()
+                    if not active_config then return nil, config_error end
+                    local active_id = not active.source and multi.active_id(previous, active_config) or nil
+                    if params.activeProviderId ~= active_id then return nil, "connection_changed" end
+                    if params.server == active.id and params.providerId == active_id
+                        and not params.routingMode and not params.routingSource then return nil, "connection_changed" end
+                elseif params.server == active.id then return nil, "connection_changed" end
             elseif operation or resume then
                 return nil, "operation_pending"
             end
             local config, config_error = policy.read()
             if not config then return nil, config_error end
-            local server, select_error = catalog.select(params, config.hosts, previous)
+            local server, select_error = select_server(params, config, previous)
             if not server then return nil, select_error end
-            local next_config, routing_error = policy.for_server(dir, config, server, params.routingSource)
+            local next_config, routing_error
+            if server.providerId then
+                local requested = multi.request_choice(params)
+                if not requested and previous and previous.providerId == server.providerId and previous.routingMode then
+                    requested = multi.saved_choice(previous, config)
+                end
+                next_config, routing_error = multi.configure(server.providerId, requested, previous, config)
+            else
+                next_config, routing_error = policy.for_server(dir, config, server, params.routingSource)
+            end
             if not next_config then return nil, routing_error end
+            if server.providerId and previous and previous.providerId and previous.resume then
+                local saved, save_error = multi.remember(previous, config)
+                if not saved then return nil, save_error end
+            end
             if switching then
-                if not server.source and previous.url
+                if not params.providerId and not server.source and previous.url
                     and (server.url ~= previous.url or server.sourceHost ~= previous.sourceHost) then
                     return nil, "connection_changed"
                 end
-                return with_routing(config, next_config, function()
-                    return replace_server(dir, next_config, operation, previous, server, config)
-                end)
             end
-            return with_routing(config, next_config, function() return connect(dir, next_config, server, previous) end)
+            local result, apply_error = with_routing(config, next_config, function()
+                if switching then return replace_server(dir, next_config, operation, previous, server, config) end
+                return connect(dir, next_config, server, previous)
+            end, server.providerId ~= nil)
+            if not result or not providers.exists() then return result, apply_error end
+            local committed, read_error = store.settings.read()
+            if read_error then return nil, read_error end
+            local saved, save_error = multi.remember(committed, next_config)
+            if not saved then return nil, save_error end
+            local cleaned, clean_error = multi.collect(committed, next_config)
+            if not cleaned then return nil, clean_error end
+            return multi.decorate(result, committed, next_config)
         end)
     end
 
     return {
         handle = function(action, params)
+            if action == "provider_add" or action == "provider_refresh" or action == "provider_replace"
+                or action == "provider_view" or ((action == "refresh_subscription" or action == "subscription") and providers.exists()) then
+                return multi.download(action, params, recover_routing, apply_refresh)
+            end
             return platform.with_lock(function() return handle(action, params) end)
         end,
     }

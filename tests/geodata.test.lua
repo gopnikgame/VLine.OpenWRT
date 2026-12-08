@@ -18,7 +18,9 @@ local files, directories, requests = {}, {}, {}
 local corrupt, redirect, reject_write, foreign_path, sync_failure
 local answers = { "8.8.8.8", "1.1.1.1" }
 local resolves, persisted, validations = 0, 0, 0
+local available = 32 * 1024 * 1024
 local platform = {
+    available_bytes = function() return available end,
     config_dir = config,
     lstat = function(path)
         if path == foreign_path then return { uid = 0, type = "lnk", modestr = "rwxrwxrwx" } end
@@ -43,7 +45,6 @@ local platform = {
         return true
     end,
     sync_persistent = function(path)
-        assert(directories[path])
         return path ~= sync_failure
     end,
     resolve4 = function(host)
@@ -84,6 +85,28 @@ local platform = {
         return 0
     end,
 }
+function platform.copy_private(source, destination, size)
+    local data = assert(files[source])
+    assert(#data == size)
+    return platform.write(destination, data, true)
+end
+function platform.rename(source, destination)
+    files[destination], files[source] = assert(files[source]), nil
+    return true
+end
+function platform.list(dir)
+    local names = {}
+    for _, store in ipairs({directories, files}) do
+        for path in pairs(store) do
+            local parent, name = path:match("^(.+)/([^/]+)$")
+            if parent == dir then names[#names + 1] = name end
+        end
+    end
+    local index = 0
+    return function() index = index + 1; return names[index] end
+end
+function platform.remove(path) files[path] = nil; return true end
+function platform.rmdir(path) directories[path] = nil; return true end
 local geodata = factory(json, platform, core)
 local routing = dofile("luci/runtime/routing.lua")(json, platform, core, geodata)
 local incy_url = "https://profiles.example.invalid/incy.json"
@@ -180,6 +203,30 @@ reject("storage_error", routing.import(params(), workspace, validate))
 sync_failure = nil
 assert(routing.import(params(), workspace, validate))
 assert(persisted == previous_writes)
+
+-- Several formats can validate in one workspace before acquiring the connection lock.
+local function keep(geo) return { [geo.geoip .. "-" .. geo.geosite] = true } end
+local retain_next = keep(updated.geo)
+assert(not routing.collect({ orphan = true }) and routing.configure(saved, workspace))
+assert(routing.collect(retain_next) and not directories[path])
+profile.Geositeurl = site_url
+local prepared = assert(routing.stage(params(), workspace, validate))
+profile.Geositeurl = next_site
+local prepared_next = assert(routing.stage(params(), workspace, validate))
+assert(not directories[path] and files[workspace .. "/geosite-" .. hashes.site .. ".dat"] == "site")
+available = 0
+reject("storage_full", routing.commit_staged(workspace, prepared))
+assert(not directories[path] and routing.configure(updated, workspace))
+available = 32 * 1024 * 1024
+assert(routing.commit_staged(workspace, prepared_next) and routing.commit_staged(workspace, prepared))
+assert(routing.configure(prepared, workspace) and routing.configure(prepared_next, workspace))
+files[path .. "/foreign"] = "owner file"
+assert(routing.collect(retain_next) and directories[path] and files[path .. "/geoip.dat"])
+files[path .. "/foreign"] = nil
+foreign_path = path .. "/geoip.dat"
+assert(routing.collect(retain_next) and directories[path])
+foreign_path = nil
+assert(routing.collect(retain_next) and not directories[path] and routing.configure(prepared_next, workspace))
 
 policy.geo = json.object({
     geoip = json.object({ sha256 = hashes.ip, categories = json.array({ "private" }) }),

@@ -278,6 +278,59 @@
 	white-space: normal;
 }
 
+.vpn-routing-preview .vpn-routing-multi-workbench {
+	grid-template-columns: minmax(15rem, .85fr) minmax(0, 1.55fr);
+	align-items: start;
+	background: var(--vpn-routing-surface);
+}
+
+.vpn-routing-preview .vpn-routing-multi-workbench > .vpn-routing-result {
+	border-inline-end: 1px solid var(--vpn-routing-border);
+}
+
+.vpn-routing-preview .vpn-routing-providers {
+	display: grid;
+	min-width: 0;
+	gap: 6px;
+}
+
+.vpn-routing-preview .vpn-routing-provider-row {
+	display: grid;
+	width: 100%;
+	min-height: 48px;
+	gap: 2px;
+	padding: 8px 12px;
+	border: 1px solid var(--vpn-routing-border);
+	border-radius: var(--vpn-routing-radius-sm);
+	background: var(--vpn-routing-elevated);
+	color: var(--vpn-routing-text);
+	text-align: start;
+	font: inherit;
+	white-space: normal;
+	cursor: pointer;
+}
+
+.vpn-routing-preview .vpn-routing-provider-row[aria-pressed="true"] {
+	border-color: var(--vpn-routing-flow);
+	background: var(--vpn-routing-strong);
+}
+
+.vpn-routing-preview .vpn-routing-providers:empty,
+.vpn-routing-preview .vpn-routing-connection-form > [role="status"]:empty,
+.vpn-routing-preview .vpn-routing-actions:empty {
+	display: none;
+}
+
+@media (max-width: 45rem) {
+	.vpn-routing-preview .vpn-routing-multi-workbench {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.vpn-routing-preview .vpn-routing-multi-workbench > .vpn-routing-result {
+		border-inline-end: 0;
+		border-block-end: 1px solid var(--vpn-routing-border);
+	}
+}
+
 .vpn-routing-preview .vpn-routing-server-select {
 	/* LuCI Bootstrap mobile sets a fixed height on native selects. */
 	height: auto;
@@ -540,6 +593,11 @@
 	line-height: 1.3;
 	white-space: normal;
 	cursor: pointer;
+}
+
+.vpn-routing-preview .vpn-routing-multi-workbench .vpn-routing-button,
+.vpn-routing-preview .vpn-routing-multi-workbench .vpn-routing-hint {
+	overflow-wrap: anywhere;
 }
 
 .vpn-routing-preview .vpn-routing-primary {
