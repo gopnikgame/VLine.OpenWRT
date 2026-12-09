@@ -376,7 +376,7 @@ function subscriptionAgentPanel(save) {
 function settingsPanel(refreshConnection) {
 	const identity = hwidPanel();
 	const capture = capturePanel(values => request('save_capture', values), () => request('settings'));
-	const overview = routingView.create(() => request('settings'));
+	const overview = routingView.create(() => request('settings'), values => request('save_routing', values));
 	const quic = quicPanel(values => request('save_quic', values));
 	const subscriptionAgent = subscriptionAgentPanel(values => request('save_subscription_user_agent', values));
 	const dns = dnsView.create(request);
@@ -394,6 +394,14 @@ function settingsPanel(refreshConnection) {
 		rollback_failed: 'Восстановление подключения пока не подтверждено. Проверьте статус.',
 		request_too_large: 'Сократите входные данные и повторите попытку.',
 		too_large: 'Сократите входные данные и повторите попытку.',
+		routing_invalid: 'Проверьте ссылку, правила профиля и версионные адреса баз DAT.',
+		routing_download: 'Не удалось скачать профиль INCY. Проверьте HTTPS-ссылку.',
+		routing_assets_download: 'Не удалось скачать GeoIP или GeoSite. Повторите попытку.',
+		routing_assets_invalid: 'Контрольные суммы GeoIP или GeoSite не совпали.',
+		routing_assets: 'На роутере отсутствуют проверенные базы GeoIP или GeoSite.',
+		routing_check_failed: 'Xray отклонил профиль. Проверьте правила и категории GeoIP и GeoSite.',
+		storage_full: 'На роутере недостаточно места для сохранения профиля и его баз.',
+		timeout: 'Истекло время проверки профиля в Xray. Повторите попытку.',
 		dns_invalid: 'Проверьте адрес DNS-сервера и IPv4 для первого запроса.',
 		dns_conflict: 'DNS уже управляется другой настройкой OpenWrt. Проверьте DHCP и DNS.',
 		dns_unavailable: 'Локальный DNS OpenWrt недоступен. Проверьте службу dnsmasq.',
@@ -428,19 +436,21 @@ function settingsPanel(refreshConnection) {
 		const reading = action === 'settings';
 		const isDns = Object.prototype.hasOwnProperty.call(dnsMessages, action);
 		const isQuic = action === 'save_quic';
+		const isRouting = action === 'save_routing';
 		const isSubscriptionAgent = action === 'save_subscription_user_agent';
 		const target = isDns ? dns.feedback : isQuic ? quic.feedback
-			: isSubscriptionAgent ? subscriptionAgent.feedback : capture.feedback;
+			: isRouting ? overview.feedback : isSubscriptionAgent ? subscriptionAgent.feedback : capture.feedback;
 		const controller = new AbortController();
-		const timeout = window.setTimeout(() => controller.abort(), isDns || isQuic ? 45000 : 10000);
+		const timeout = window.setTimeout(() => controller.abort(), isRouting ? 60000 : isDns || isQuic ? 45000 : 10000);
 		let failure = isDns ? dnsMessages[action][1] : isQuic ? 'Не удалось подтвердить применение QUIC.'
+			: isRouting ? 'Не удалось подтвердить загрузку профиля. Обновите статус.'
 			: reading ? 'Не удалось загрузить настройки. Обновите список.'
 			: 'Не удалось подтвердить сохранение. Обновите настройки.';
 		let unknownDns = action === 'apply_dns';
 		busy = true;
 		target.hidden = false;
 		setStatus(target, 'busy', isDns ? dnsMessages[action][0] : isQuic ? 'Применяем настройку QUIC…'
-			: reading ? 'Загружаем настройки…' : 'Сохраняем настройки…');
+			: isRouting ? 'Загружаем и проверяем профиль…' : reading ? 'Загружаем настройки…' : 'Сохраняем настройки…');
 		updateControls();
 		try {
 			if (!L.env.token) {
@@ -480,10 +490,16 @@ function settingsPanel(refreshConnection) {
 				throw new Error('unconfirmed QUIC setting');
 			if (isSubscriptionAgent && effective.subscriptionUserAgent !== values.userAgent)
 				throw new Error('unconfirmed subscription User-Agent');
+			if (isRouting && (effective.routing?.source !== values.source || effective.routing.fromSubscription))
+				throw new Error('unconfirmed routing profile');
 			settings = effective;
 			capture.update(settings, action === 'save_capture');
 			if (isQuic) {
 				setStatus(target, 'ready', settings.visionUdp443 ? 'QUIC через VPN включён.' : 'Действуют параметры профиля.');
+				refreshConnection();
+			} else if (isRouting) {
+				overview.finishImport();
+				setStatus(target, 'ready', 'Профиль сохранён. Выберите «Мой профиль» в правилах подключения.');
 				refreshConnection();
 			} else if (isSubscriptionAgent) {
 				setStatus(target, 'ready', 'User-Agent сохранён. Он будет использован при следующем обновлении подписки.');
@@ -505,7 +521,7 @@ function settingsPanel(refreshConnection) {
 				settings = null;
 			if (action === 'dns_settings' || unknownDns)
 				dns.update(null);
-			if (isQuic) {
+			if (isQuic || (isRouting && error.name === 'AbortError')) {
 				refreshPending = true;
 				refreshConnection();
 			}

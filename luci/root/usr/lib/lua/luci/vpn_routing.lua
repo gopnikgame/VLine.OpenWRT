@@ -11,7 +11,7 @@ local function respond(status, body)
     http.status(status, ({
         [200] = "OK", [400] = "Bad Request", [403] = "Forbidden",
         [405] = "Method Not Allowed", [409] = "Conflict", [413] = "Content Too Large",
-        [422] = "Unprocessable Content", [500] = "Internal Server Error",
+        [422] = "Unprocessable Content", [500] = "Internal Server Error", [504] = "Gateway Timeout",
         [502] = "Bad Gateway", [503] = "Service Unavailable",
     })[status])
     http.header("Cache-Control", "no-store")
@@ -137,7 +137,7 @@ local actions = {
         selected = { interface = 15, mode = 8, sources = 640 },
         legacy = { interface = 15, sources = 640 },
     },
-    save_routing = { source = 12 },
+    save_routing = { source = 12, routingLink = routing_link_limit },
 }
 local failures = {
     provider_missing = 409, provider_changed = 409, provider_duplicate = 409, provider_busy = 409,
@@ -150,7 +150,7 @@ local failures = {
     unsupported_subscription = 422, invalid_user_agent = 422,
     invalid_server = 422, invalid_reserve_name = 422, failover_invalid = 422,
     capture_policy = 422, policy_invalid = 422,
-    routing_invalid = 422, routing_assets = 422, routing_assets_invalid = 422, routing_check_failed = 422,
+    routing_invalid = 422, routing_assets = 422, routing_assets_invalid = 422, routing_check_failed = 422, timeout = 504,
     routing_choice_required = 409, routing_missing = 422, routing_ambiguous = 422, routing_download = 502,
     internal_error = 500, storage_error = 500, rollback_failed = 500, disconnect_failed = 500,
     apply_failed = 502, capture_failed = 502, check_failed = 502, subscription_unavailable = 502, probe_failed = 502,
@@ -215,6 +215,10 @@ local function action_form(params, action)
         if (mode == "manual" or mode == "none") and source and source ~= "none" then return false end
         if params.activeProviderId and not params.activeServer then return false end
     end
+    if action == "save_routing" then
+        return (params.source == "none" and params.routingLink == nil)
+            or ((params.source == "happ" or params.source == "incy") and params.routingLink ~= nil)
+    end
     if action == "save_quic" then return params.enabled == "0" or params.enabled == "1" end
     return true
 end
@@ -222,7 +226,7 @@ end
 local function connection(action)
     local params = authorized_form()
     if not params then return end
-    local importing = action == "save_routing" and params.source ~= "none"
+    local importing = action == "save_routing" and params.source ~= "none" and params.routingLink == nil
     if (importing and not routing_form(params)) or (not importing and not action_form(params, action)) then
         return respond(400, '{"ok":false,"error":"invalid_request"}')
     end

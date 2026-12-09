@@ -49,6 +49,7 @@ const failures = new Map(Object.entries({
 	routing_assets_invalid: 'Базы маршрутизации не прошли проверку. Прежние правила сохранены.',
 	routing_assets: 'Проверьте сохранённые базы маршрутизации на роутере.',
 	routing_check_failed: 'Xray отклонил правила маршрутизации. Прежние правила сохранены.',
+	timeout: 'Истекло время проверки конфигурации Xray. Повторите попытку.',
 	too_large: 'Профиль слишком большой для импорта.',
 }));
 
@@ -69,8 +70,9 @@ function connectionPanel() {
 		const same = data && data.providerId === subscriptionServers?.providerId;
 		if (scan && !same) scan.cancelled = true;
 		setServers(data, same ? selected : data?.preferredServerId, data?.providerId === connection?.activeProviderId ? connection?.serverId : '', force);
-	}, () => {
-		rules.setCatalog(subscriptionServers, subscription.providers, subscriptionServers?.hasManualRouting ?? connection?.hasManualRouting);
+	}, manualAvailable => {
+		rules.setCatalog(subscriptionServers, subscription.providers,
+			manualAvailable ?? connection?.hasManualRouting ?? subscriptionServers?.hasManualRouting);
 		if (connection) updateConnection();
 		updateActions();
 	});
@@ -322,7 +324,7 @@ function connectionPanel() {
 		if (reserve)
 			reserve.hasRouting = saved.hasRouting === true;
 		failover.setSettings(data.failover, committedFailover);
-		rules.setCatalog(subscriptionServers, subscription.providers, subscriptionServers?.hasManualRouting ?? data.hasManualRouting, appliedRules && data.activeProviderId === subscription.viewed);
+		rules.setCatalog(subscriptionServers, subscription.providers, data.hasManualRouting ?? subscriptionServers?.hasManualRouting, appliedRules && data.activeProviderId === subscription.viewed);
 		updateConnection();
 	}
 

@@ -45,7 +45,7 @@ git clone https://github.com/gopnikgame/VLine.OpenWRT.git
 cd VLine.OpenWRT
 mkdir -p build
 python3 luci/build-ipk.py build
-python3 install/build-bundle.py build/luci-app-vpn-routing_0.5.0-1_all.ipk build/vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py build/luci-app-vpn-routing_0.5.1-1_all.ipk build/vpn-routing-bundle --arch x86_64
 ```
 
 Для AX6S и совместимой сборки Cudy укажите `--arch aarch64_cortex-a53`. Каталог `build/vpn-routing-bundle` до сборки должен отсутствовать. Сохраните SHA-256 манифеста, напечатанный сборщиком, и скопируйте комплект на роутер в `/tmp/vpn-routing-bundle`.

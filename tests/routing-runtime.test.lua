@@ -7,6 +7,7 @@ local dir = "/fixture"
 local ip_hash, site_hash = string.rep("a", 64), string.rep("b", 64)
 local files = {}
 local xray_code, xray_present, writes_allowed = 0, true, true
+local xray_error, xray_timeout
 local asset_mode, digest_ok, calls = "rw-r--r--", true, 0
 local active_mode = "rw-------"
 local check_allowed = true
@@ -49,7 +50,8 @@ local platform = {
             and argv[4] == "-config" and argv[5] == dir .. "/candidate.json")
         assert(options.env.XRAY_LOCATION_ASSET == assets)
         assert(options.env.GOGC == "60" and options.env.GOMEMLIMIT == "80MiB")
-        return xray_code
+        xray_timeout = options.timeout
+        return xray_code, xray_error
     end,
 }
 
@@ -121,10 +123,12 @@ assert(not routing.validate(tampered), "DAT hash requirement was lost")
 
 local service = dofile("luci/runtime/service.lua")(json, platform, 61229)
 assert(service.validate_routing(dir, routes))
+assert(xray_timeout == 4)
 local test_cfg = json.decode(files[dir .. "/candidate.json"])
 assert(test_cfg.outbounds[1].tag == "proxy" and test_cfg.outbounds[1].protocol == "blackhole")
 local outbound = json.object({ tag = "proxy", protocol = "vless" })
 local candidate = assert(service.stage(dir, outbound, routes))
+assert(xray_timeout == 12)
 assert(candidate.health_port == 32109)
 local cfg = json.decode(candidate.bytes)
 check_allowed, before = false, calls
@@ -142,6 +146,7 @@ local ip_rules = json.object({ domainStrategy = "IPIfNonMatch", rules = json.arr
 local ip_cfg = json.decode(assert(service.stage(dir, outbound, ip_rules)).bytes)
 assert(ip_cfg.routing and not ip_cfg.inbounds[1].sniffing)
 local baseline = json.decode(assert(service.stage(dir, outbound)).bytes)
+assert(xray_timeout == 4)
 assert(#baseline.outbounds == 1 and not baseline.routing and not baseline.inbounds[1].sniffing)
 
 assert(not service.routing_matches(routes, candidate.health_port))
@@ -164,7 +169,11 @@ assert(not service.routing_matches(routes, candidate.health_port))
 files[active_config] = "{"
 assert(not service.routing_matches(nil, candidate.health_port))
 
-xray_code = 23
+xray_code, xray_error = nil, "timeout"
+rejected("timeout", service.validate_routing(dir, routes))
+rejected("timeout", service.stage(dir, outbound, routes))
+rejected("timeout", service.stage(dir, outbound))
+xray_code, xray_error = 23, nil
 rejected("routing_check_failed", service.validate_routing(dir, routes))
 rejected("routing_check_failed", service.stage(dir, outbound, routes))
 rejected("invalid_server", service.stage(dir, outbound))

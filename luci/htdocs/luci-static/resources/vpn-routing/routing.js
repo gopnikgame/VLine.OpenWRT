@@ -2,7 +2,7 @@
 'require baseclass';
 'require vpn-routing.common as common';
 
-const { PREFIX, text, setStatus } = common;
+const { PREFIX, text, field, setStatus } = common;
 
 const GROUPS = [
 	{ tag: 'block', title: 'Блокировка' },
@@ -79,7 +79,70 @@ function routingRuleGroups(rules, counts, expanded) {
 	});
 }
 
-function routingOverview(refreshSettings) {
+function routingImporter(save) {
+	const link = field('manual-routing-link', 'Ссылка на профиль', {
+		rows: 3, placeholder: 'happ://routing/onadd/…',
+		help: 'Поддерживаются Happ, Base64 и ссылки на профиль INCY по HTTPS.',
+	});
+	link.input.maxLength = 88 * 1024;
+	const saveButton = text('button', 'vpn-routing-button vpn-routing-primary', 'Загрузить и сохранить', { type: 'submit' });
+	const reason = text('p', 'vpn-routing-hint', 'Отключите VPN, чтобы сохранить профиль.', { hidden: '' });
+	const feedback = text('p', 'vpn-routing-status', '', { role: 'status', 'aria-atomic': 'true', hidden: '' });
+	const form = E('form', { class: 'vpn-routing-advanced-body' }, [
+		link.node, reason, E('div', { class: 'vpn-routing-actions' }, [saveButton]), feedback,
+	]);
+	const node = E('details', { class: 'vpn-routing-advanced' }, [text('summary', '', 'Добавить свой профиль'), form]);
+	let editable = false;
+	let busy = false;
+
+	function payload() {
+		const value = link.input.value.trim().replace(/^(?:autorouting|routing):[ \t]+/i, '');
+		const happ = value.match(/^(happ:\/\/routing\/(?:onadd|add)\/)?([A-Za-z0-9+/_-]+)={0,2}$/);
+		if (happ) {
+			const encoded = happ[2].replace(/\+/g, '-').replace(/\//g, '_');
+			return { source: 'happ', routingLink: (happ[1] || '') + encoded };
+		}
+		if (value.startsWith('https://') || value.startsWith('incy://') || value.startsWith('://'))
+			return { source: 'incy', routingLink: value };
+		return null;
+	}
+
+	function sync() {
+		saveButton.disabled = !editable || busy || !link.input.value.trim();
+		link.input.disabled = busy;
+	}
+
+	link.input.addEventListener('input', () => {
+		feedback.hidden = true;
+		sync();
+	});
+	form.addEventListener('submit', event => {
+		event.preventDefault();
+		if (saveButton.disabled) return;
+		const values = payload();
+		if (values) save(values);
+		else {
+			feedback.hidden = false;
+			setStatus(feedback, 'error', 'Вставьте ссылку Happ, Base64 или HTTPS-ссылку на профиль INCY.');
+		}
+	});
+
+	return {
+		node, feedback,
+		update(settings, working) {
+			editable = settings?.editable === true;
+			busy = working;
+			reason.hidden = settings?.editable !== false;
+			sync();
+		},
+		finish() {
+			link.input.value = '';
+		},
+	};
+}
+
+function routingOverview(refreshSettings, saveRouting) {
+	const editor = routingImporter(saveRouting);
 	const heading = text('h2', '', 'Маршрутизация', { id: PREFIX + 'route-title' });
 	const refresh = text('button', 'vpn-routing-button', 'Обновить статус', { type: 'button' });
 	const status = text('p', 'vpn-routing-status', 'Загружаем статус маршрутизации…', {
@@ -98,9 +161,11 @@ function routingOverview(refreshSettings) {
 	return {
 		node: E('section', { class: 'vpn-routing-pane vpn-routing-devices', 'aria-labelledby': heading.id }, [
 			E('div', { class: 'vpn-routing-section-heading' }, [heading, refresh]),
-			status, hint, rules,
+			status, hint, rules, editor.node,
 		]),
+		feedback: editor.feedback, finishImport: editor.finish,
 		update(settings, busy) {
+			editor.update(settings, busy);
 			const profile = settings?.routing;
 			const runtime = settings?.routingStatus;
 			const applied = runtime?.state === 'applied';

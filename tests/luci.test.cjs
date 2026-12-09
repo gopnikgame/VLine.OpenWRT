@@ -101,6 +101,7 @@ const luaHarness = [
     '                    return { editable = false, networks = json.array(), subscriptionUserAgent = params.userAgent }',
     '                end',
     '                if action == "settings" or action == "save_capture" or action == "save_routing" or action == "save_quic" then',
+    '                    for key, value in pairs(fixture.expectedParams or {}) do assert(params[key] == value) end',
     '                    return { editable = true, networks = json.array(), hwid = fixture.hwid,',
     '                        visionUdp443 = params.enabled == "1" }',
     '                end',
@@ -543,6 +544,13 @@ test('Settings actions require LuCI admin, CSRF and a bounded structured form', 
         assert.equal(call(params, { method: 'save_capture' })[0], 400);
     }
     assert.deepEqual(call({ token, source: 'happ', headers, policy, profile: '' }, { method: 'save_routing' }), response);
+    const happLink = 'happ://routing/onadd/YS1i';
+    const incyLink = 'https://profiles.example.test/routing.json';
+    for (const params of [{ source: 'happ', routingLink: happLink }, { source: 'incy', routingLink: incyLink }]) {
+        assert.deepEqual(call({ token, ...params }, { method: 'save_routing', expectedParams: params }), response);
+        assert.equal(call({ token, ...params, profile: '{}' }, { method: 'save_routing' })[0], 400);
+    }
+    assert.equal(call({ token, source: 'none', routingLink: happLink }, { method: 'save_routing' })[0], 400);
     assert.deepEqual(call({ token, source: 'none' }, { method: 'save_routing' }), response);
     assert.equal(call({ token, source: 'subscription' }, { method: 'save_routing' })[0], 400);
     for (const params of [

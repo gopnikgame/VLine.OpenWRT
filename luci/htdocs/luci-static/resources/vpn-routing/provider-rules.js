@@ -19,6 +19,7 @@ function profileNote(owner) {
 		if (!error) continue;
 		const reason = error === 'storage_full' ? 'Недостаточно места для баз.'
 			: error === 'memory_pressure' ? 'Недостаточно свободной оперативной памяти.'
+			: error === 'timeout' ? 'Истекло время проверки конфигурации Xray.'
 			: 'Новый профиль или его базы не прошли проверку.';
 		const stamp = owner.verifiedAt?.[source];
 		const checked = stamp ? new Date(typeof stamp === 'number' && stamp < 1e12 ? stamp * 1000 : stamp) : null;

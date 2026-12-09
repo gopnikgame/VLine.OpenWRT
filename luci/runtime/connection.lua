@@ -56,6 +56,21 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         end
     end
 
+    local function import_routing(dir, params)
+        if not params.routingLink then return routing.import(params, dir, service.validate_routing) end
+        if not platform.xray_check_allowed() then return nil, "memory_pressure" end
+        if params.source == "happ" then return routing.import_happ(params.routingLink, dir, service.validate_routing) end
+        if params.source ~= "incy" then return nil, "routing_invalid" end
+        local link = params.routingLink:match("^%s*(.-)%s*$"):gsub("^://", "incy://")
+        local kind, mode, url = link:match("^incy://([a-z]+)/([a-z]+)/(https://.+)$")
+        if (kind == "routing" or kind == "autorouting") and (mode == "add" or mode == "onadd") then link = url end
+        local offer = json.object({ incy = "incy://autorouting/onadd/" .. link })
+        if not subscription.valid_offers(offer) then return nil, "routing_invalid" end
+        local spec, err = subscription.routing_params(offer, "incy", dir)
+        if not spec then return nil, err end
+        return routing.import(spec, dir, service.validate_routing)
+    end
+
     local function settings_action(dir, action, params, operation, previous)
         local locked = operation or (previous and previous.resume) or guard.inspect(nil, dir) == "conflict"
         if locked and action ~= "settings" and action ~= "save_subscription_user_agent" then return nil, "settings_busy" end
@@ -77,7 +92,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
         elseif action == "save_routing" then
             local profile
             if params.source ~= "none" then
-                profile, err = routing.import(params, dir, service.validate_routing)
+                profile, err = import_routing(dir, params)
                 if not profile then return nil, err end
             end
             local next_config = policy.with_profile(config, profile)
@@ -97,7 +112,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
             config = next_config
         elseif action == "save_subscription_user_agent" then
             if not subscription.valid_user_agent(params.userAgent) then return nil, "invalid_user_agent" end
-            config.value.subscriptionUserAgent = params.userAgent
+            config.value.subscriptionUserAgent = params.userAgent ~= subscription.default_user_agent and params.userAgent or nil
         end
 
         if action ~= "settings" and not policy_written then
@@ -741,7 +756,7 @@ return function(json, platform, core, subscription, probe, capture, service, rou
                 if committed then return nil, err end
             end
             if err ~= "check_failed" and err ~= "invalid_server" and err ~= "apply_failed"
-                and err ~= "routing_check_failed" and err ~= "routing_assets" then
+                and err ~= "routing_check_failed" and err ~= "routing_assets" and err ~= "timeout" then
                 return nil, err
             end
         end

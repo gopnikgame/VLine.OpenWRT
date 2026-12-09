@@ -298,6 +298,9 @@ do
     assert(e.handle("restore", {}).state == "connected")
     assert(e.handle("subscription", { saved = "1" }) and e.user_agent == agent)
     assert(e.handle("refresh_subscription", {}) and e.user_agent == agent)
+    local default_agent = "Happ/1.0"
+    assert(e.handle("save_subscription_user_agent", { userAgent = default_agent }).subscriptionUserAgent == default_agent)
+    assert(e:get(POLICY).subscriptionUserAgent == nil)
 end
 
 if ... == "provider_fixture" then
@@ -379,6 +382,27 @@ do
     e:response({ "incy" }, profile("second"))
     assert(e.handle("refresh_subscription", {}))
     assert(e.files[POLICY] == policy and e.profile_fetches == 0 and direct_name(e.active_routes) == "domain:manual.example.test")
+end
+
+-- A LuCI link is a local profile; provider credentials are never sent to its source.
+do
+    local e = fixture()
+    local happ = base64(profile("happ-link")):gsub("%+", "-"):gsub("/", "_"):gsub("=+$", "")
+    assert(e.handle("save_routing", { source = "happ", routingLink = "happ://routing/add/" .. happ }).routing.source == "happ")
+    assert(direct_name(e:get(POLICY).routing.rules) == "domain:happ-link.example.test")
+    e.responses[PROFILE] = { body = profile("incy-link") }
+    local incy = { source = "incy", routingLink = "incy://routing/onadd/" .. PROFILE }
+    assert(e.handle("save_routing", incy).routing.source == "incy")
+    assert(direct_name(e:get(POLICY).routing.rules) == "domain:incy-link.example.test")
+    assert(not e:get(POLICY).routingSubscription and e.profile_fetches == 1 and e.subscription_fetches == 0)
+    local saved = e.files[POLICY]
+    e:reject("save_routing", { source = "incy", routingLink = "https://127.0.0.1/routing.json" }, "routing_invalid")
+    assert(e.files[POLICY] == saved and e.profile_fetches == 1)
+    e:response({})
+    e:load()
+    assert(e:connect().state == "connected")
+    e:reject("save_routing", incy, "settings_busy")
+    assert(e.files[POLICY] == saved and e.profile_fetches == 1)
 end
 
 -- A standalone profile survives restore and leaves subscription routing independent.

@@ -56,6 +56,8 @@ let reserve = null;
 let savedSubscription = false;
 let capture = {mode:'all',interface:'br-lan'};
 let routing = null;
+let manualRouting = null;
+let subscriptionUserAgent = 'Happ/1.0';
 let visionUdp443 = false;
 let failover;
 let failoverRevision = 0;
@@ -66,7 +68,7 @@ const networks = [
 function connection() {
   const hasSubscription = providers.size > 0;
   const plan = failover && {...failover,providerId:activeProviderId,state:connected && failover.enabled ? 'monitoring' : 'idle'};
-  const shared = {hasSubscription,hasSavedSubscription:savedSubscription,reserve,failover:plan,savedProviderId:activeProviderId};
+  const shared = {hasSubscription,hasSavedSubscription:savedSubscription,reserve,failover:plan,savedProviderId:activeProviderId,hasManualRouting:manualRouting !== null};
   const owner = activeChoice?.mode === 'provider' ? providers.get(activeChoice.providerId) : providers.get(activeProviderId);
   return connected ? {...shared,state:'connected',serverId:connected.id,serverName:connected.name,
     serverDetails:connected.details,activeSource:connected === reserve ? 'reserve' : 'subscription',
@@ -102,7 +104,7 @@ function settings() {
     for (const rule of demoRules) counts[rule.tag] += rule.values.length;
     Object.assign(routingStatus, {rules:demoRules,counts,domainStrategy:'IPIfNonMatch'});
   }
-  return jsonResponse({ok:true,editable:!connected,networks,capture,routing,routingStatus,visionUdp443,hwid:'00000000000000000000000000000001'});
+  return jsonResponse({ok:true,editable:!connected,networks,capture,routing,routingStatus,subscriptionUserAgent,visionUdp443,hwid:'00000000000000000000000000000001'});
 }
 globalThis.fetch = async (url, options) => {
   if (options?.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -114,7 +116,7 @@ globalThis.fetch = async (url, options) => {
   const summary = p => ({id:p.id,name:p.name,serverCount:p.servers.length,updatedAt:p.updatedAt,metadata:p.metadata,
     verifiedSources:p.verifiedSources,routingChoice:p.routingChoice,preferredServerId:p.preferredServerId});
   const view = p => ({...summary(p),providerId:p.id,host:'subscription.example.invalid',snapshot:p.snapshot,servers:p.servers,
-    routingSources:p.routingSources,skipped:p.skipped,hasManualRouting:false});
+    routingSources:p.routingSources,skipped:p.skipped,hasManualRouting:manualRouting !== null});
   if (action === 'status') return jsonResponse({ok:true,...connection()});
   if (action === 'providers') return jsonResponse({ok:true,providers:[...providers.values()].map(summary),...connection()});
   if (action === 'provider_add') {
@@ -158,6 +160,22 @@ globalThis.fetch = async (url, options) => {
   }
   if (action === 'settings')
     return settings();
+  if (action === 'save_subscription_user_agent') {
+    const value = input.get('userAgent') || '';
+    if (!value || value.length > 128 || value.trim() !== value || /[^ -~]/.test(value))
+      return jsonResponse({ok:false,error:'invalid_user_agent'},422);
+    subscriptionUserAgent = value;
+    return settings();
+  }
+  if (action === 'save_routing') {
+    if (connected) return jsonResponse({ok:false,error:'settings_busy'},409);
+    const source = input.get('source');
+    if (!['happ','incy'].includes(source) || !input.get('routingLink'))
+      return jsonResponse({ok:false,error:'routing_invalid'},422);
+    manualRouting = {source};
+    routing = manualRouting;
+    return settings();
+  }
   if (action === 'save_quic') {
     visionUdp443 = input.get('enabled') === '1';
     return settings();
@@ -222,6 +240,7 @@ globalThis.fetch = async (url, options) => {
     demoList=record;
     activeChoice={mode:input.get('routingMode'),source:input.get('routingSource')||undefined,providerId:input.get('routingProviderId')||undefined};
     record.routingChoice=activeChoice;record.preferredServerId=server.id;
+    routing = activeChoice.mode === 'manual' ? manualRouting : null;
     connected = server;
     savedSubscription = true;
     return jsonResponse({ok:true,...connection()});

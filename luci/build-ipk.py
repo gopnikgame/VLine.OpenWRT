@@ -10,7 +10,7 @@ import runpy
 HERE = Path(__file__).resolve().parent
 ipk = runpy.run_path(str(HERE.parent / "install" / "package_ipk.py"))
 PACKAGE = ipk["APP"]
-VERSION = "0.5.0-1"
+VERSION = "0.5.1-1"
 KEEP = ipk["KEEP"]
 CONFLICTS = ipk["CONFLICTS"]
 LICENSE_PATH = ipk["LICENSE_PATH"]

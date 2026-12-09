@@ -336,11 +336,12 @@ function subscriptionPanel(showCatalog, listChanged) {
 			const result = await call('providers');
 			if (token !== listVersion) return;
 			if (!Array.isArray(result.providers) || !result.providers.every(validProvider) ||
-			    new Set(result.providers.map(row => row.id)).size !== result.providers.length) throw new Error('invalid list');
+			    new Set(result.providers.map(row => row.id)).size !== result.providers.length ||
+			    (result.hasManualRouting !== undefined && typeof result.hasManualRouting !== 'boolean')) throw new Error('invalid list');
 			const previous = registry.find(row => row.id === viewed);
 			registry = result.providers;
 			drawList();
-			listChanged();
+			listChanged(result.hasManualRouting);
 			const wanted = (opened === viewVersion && registry.find(row => row.id === prefer)) || registry.find(row => row.id === viewed)
 				|| registry.find(row => row.id === (active?.activeProviderId || active?.savedProviderId || result.activeProviderId)) || registry[0];
 			if (wanted && (wanted.id !== viewed || !view)) await open(wanted.id);

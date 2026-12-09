@@ -38,7 +38,7 @@ python3 install/build-release.py /path/to/new-release \
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.5.0-1_all.ipk vpn-routing-bundle --arch x86_64
+python3 install/build-bundle.py /path/to/artifacts/luci-app-vpn-routing_0.5.1-1_all.ipk vpn-routing-bundle --arch x86_64
 ```
 
 Пассивный пакет содержит Xray 26.11.9, скрипты TPROXY Manager из ревизии `10b4cb8`, файлы геомаршрутизации и лицензии. Встроенные DAT берутся из прежнего релиза, чтобы их контрольные суммы совпадали с сохранёнными профилями маршрутизации. [Релиз Xray](https://github.com/XTLS/Xray-core/releases/expanded_assets/v26.11.9) · [Ревизия TPROXY Manager](https://github.com/rico-x/tproxy-manager/tree/10b4cb8afdd6db9ee8ce30f0532831e2c0e2a511)
@@ -71,7 +71,7 @@ HWID создаётся на устройстве и хранится в `/etc/v
 
 ```sh
 python3 luci/build-ipk.py /path/to/artifacts
-python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.5.0-1_all.ipk vpn-routing-apk \
+python3 install/build-apk.py /path/to/artifacts/luci-app-vpn-routing_0.5.1-1_all.ipk vpn-routing-apk \
     --apk /path/to/sdk/staging_dir/host/bin/apk --arch x86_64 --source-dir /path/to/pinned-sources
 ```
 

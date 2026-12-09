@@ -63,6 +63,45 @@ test('server import, tap selection and wrapping at phone and desktop widths', { 
             process.chdir(workingDirectory);
         }
 
+        await t.test('manual routing and subscription signature at 390px', async () => {
+            const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+            try {
+                const page = await context.newPage();
+                page.setDefaultTimeout(6000);
+                await page.goto(pathToFileURL(demo).href);
+                const field = name => page.locator('[id$="-' + name + '"]');
+                const manualOption = field('subscription-rules').locator('option[value="manual"]');
+                await field('add-provider').tap();
+                await field('provider-name').fill('Проверка');
+                await field('subscription-url').fill('https://subscription.example.invalid/fixture');
+                await field('get-servers').tap();
+                await field('subscription-rules').waitFor();
+                assert.equal(await manualOption.isDisabled(), true);
+
+                await page.getByRole('tab', { name: 'Настройки' }).tap();
+                await field('subscription-agent').selectOption('custom');
+                await field('subscription-agent-custom').fill('Fixture/1.0 (OpenWrt)');
+                await page.getByRole('button', { name: 'Сохранить User-Agent' }).tap();
+                await page.getByText(/User-Agent сохранён/).waitFor();
+
+                await page.getByText('Добавить свой профиль', { exact: true }).tap();
+                await field('manual-routing-link').fill('happ://routing/onadd/eyJHbG9iYWxQcm94eSI6InRydWUifQ==');
+                await page.getByRole('button', { name: 'Загрузить и сохранить' }).tap();
+                await page.getByText(/Профиль сохранён. Выберите/).waitFor();
+                assert.equal(await field('manual-routing-link').inputValue(), '');
+                assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+
+                await page.getByRole('tab', { name: 'Подключение' }).tap();
+                await field('subscription-rules').selectOption('manual');
+                assert.equal(await manualOption.isDisabled(), false);
+                await page.getByRole('button', { name: 'Сохранить выбор правил' }).tap();
+                await page.waitForFunction(() => ![...document.querySelectorAll('button')].find(
+                    button => button.textContent === 'Сохранить выбор правил' && !button.hidden));
+            } finally {
+                await context.close();
+            }
+        });
+
         await t.test('independent catalogues, pending updates and named rules at 320px', async () => {
             const context = await browser.newContext({ viewport: { width: 320, height: 820 }, isMobile: true, hasTouch: true });
             try {

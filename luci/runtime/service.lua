@@ -123,15 +123,16 @@ return function(json, platform, port)
         return bytes == render(outbound, routes, health_port, password)
     end
 
-    local function test_config(dir, bytes, rejection, asset_dir)
+    local function test_config(dir, bytes, rejection, asset_dir, timeout)
         local path = dir .. "/candidate.json"
         if not platform.xray_check_allowed() then return nil, "memory_pressure" end
         if not platform.write(path, bytes) then return nil, "storage_error" end
         local code, err = platform.run({ xray, "run", "-test", "-config", path }, {
-            timeout = 4, env = platform.xray_env(asset_dir),
+            timeout = timeout or 4, env = platform.xray_env(asset_dir),
         })
         if code == 0 then return true end
-        return nil, err == "dependency_missing" and err or rejection
+        if err == "dependency_missing" or err == "timeout" then return nil, err end
+        return nil, rejection
     end
 
     function M.validate_routing(dir, routes, asset_dir)
@@ -148,7 +149,9 @@ return function(json, platform, port)
         local health_port, password = platform.tcp_port(), platform.random_hex(16)
         if not health_port or health_port == port or not password then return nil, "apply_failed" end
         local bytes = render(outbound, routes, health_port, password)
-        local ok, err = test_config(dir, bytes, routes and "routing_check_failed" or "invalid_server", asset_dir)
+        -- Loading the routing databases can take longer than checking the outbound alone.
+        local ok, err = test_config(dir, bytes, routes and "routing_check_failed" or "invalid_server",
+            asset_dir, routes and 12 or nil)
         if not ok then return nil, err end
         return { bytes = bytes, health_port = health_port, password = password, asset_dir = asset_dir }
     end
